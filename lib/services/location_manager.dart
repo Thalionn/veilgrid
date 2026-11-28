@@ -13,6 +13,7 @@ import 'location/libre_location_service.dart';
 import 'location/location_dispatch.dart';
 import 'sharing_state_notifier.dart';
 import 'veilid_service.dart';
+import 'motion_wake_service.dart';
 import '../utilities/lat_lng_validation.dart';
 
 /// A simpler location manager relying on the plugin's own stop-detection.
@@ -448,6 +449,9 @@ class LocationManager with ChangeNotifier {
     // Apply battery-saver/foreground/background config
     _updateTrackingConfig();
     _applyTrackingPreset();
+    // Arm the hardware motion trigger wherever tracking starts, including
+    // service-restart paths that do not go through main().
+    unawaited(MotionWakeService.instance.start());
     notifyListeners();
   }
 

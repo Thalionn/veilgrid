@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import 'diagnostics_log.dart';
+import 'veilid_service.dart';
 
 /// Hardware significant-motion wake.
 ///
@@ -32,6 +33,8 @@ class MotionWakeService {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onSignificantMotion') {
         DiagnosticsLog.instance.log('MOTION', 'significant motion detected');
+        // Always wake the node, even if no extra callback was registered.
+        VeilidService.instance.setMoving(true);
         onMotion?.call();
       }
       return null;

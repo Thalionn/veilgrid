@@ -65,7 +65,6 @@ Future<void> _startLocation() async {
     // A hardware motion trigger wakes a parked node and re-checks the home
     // radius, so leaving home resumes sharing even on the passive tier.
     MotionWakeService.instance.onMotion = () {
-      VeilidService.instance.setMoving(true);
       HomeGeofenceService.instance.onActivity('significant_motion');
     };
     await MotionWakeService.instance.start();
