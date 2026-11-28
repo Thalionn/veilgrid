@@ -338,6 +338,7 @@ class VeilidService {
   bool _windowOpen = false;
   bool _moving = false;
   DateTime _lastMovementAt = DateTime.now();
+  DateTime _movingSince = DateTime.now();
 
   Timer? _parkTimer;
   Timer? _syncTimer;
@@ -375,6 +376,7 @@ class VeilidService {
   /// Location hook: called on every fix. Movement keeps the node attached for
   /// the whole trip; going still starts the park countdown.
   void setMoving(bool moving) {
+    if (moving && !_moving) _movingSince = DateTime.now();
     _moving = moving;
     if (!moving) return;
     _lastMovementAt = DateTime.now();
@@ -394,8 +396,13 @@ class VeilidService {
 
   Future<void> _park(String reason) => _serialize(() async {
         if (_foreground || !_started || _parked) return;
-        // Never park mid-trip, no matter how old the last transition was.
-        if (_moving) {
+        // Never park mid-trip, no matter how old the last transition was —
+        // but a motion trigger with no follow-up fix must not keep the node
+        // attached forever.
+        final movingStale = _moving &&
+            DateTime.now().difference(_movingSince) >
+                const Duration(minutes: 10);
+        if (_moving && !movingStale) {
           _parkTimer = Timer(const Duration(minutes: 1), () {
             _parkTimer = null;
             unawaited(_park(reason));

@@ -134,7 +134,8 @@ class HomeGeofenceService {
     if (activity == 'in_vehicle' ||
         activity == 'walking' ||
         activity == 'running' ||
-        activity == 'on_bicycle') {
+        activity == 'on_bicycle' ||
+        activity == 'significant_motion') {
       unawaited(_probe('activity $activity'));
     }
   }
