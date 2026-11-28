@@ -267,6 +267,41 @@ class VeilidService {
     if (_stateBusy) return;
     _stateBusy = true;
     try {
+      final share = SharingStateNotifier.instance;
+      final pause = !share.isPaused
+          ? 'no'
+          : share.userIncognito
+              ? 'incognito'
+              : share.pausedAtHome
+                  ? 'home'
+                  : share.pausedForBattery
+                      ? 'battery'
+                      : 'yes';
+      if (pause != _lastPauseReason) {
+        _lastPauseReason = pause;
+        DiagnosticsLog.instance.log('PAUSE',
+            pause == 'no' ? 'sharing resumed' : 'sharing paused ($pause)');
+      }
+      // Nothing should be delivered while sharing is paused; a fix queued
+      // just before the pause would otherwise sit there until it expires.
+      if (pause != 'no' && _pendingFix != null) {
+        DiagnosticsLog.instance.log(
+            'OUTBOX', 'dropped pending fix while paused');
+        unawaited(_clearPendingFix());
+      }
+      // While parked the node has no peers and no traffic. Reading the full
+      // state (config + peer list over FFI) every minute is pure overhead, so
+      // log the counters we already track instead.
+      if (_parked) {
+        DiagnosticsLog.instance.log(
+          'VEILID',
+          'state=detached (parked) pause=$pause '
+          'tx=${_age(_lastSendAt)}/$_sendCount '
+          'rx=${_age(_lastLocAt)}/$_locCount '
+          'pending=${_age(_pendingFix == null ? null : DateTime.tryParse(_pendingFix!['ts'] as String? ?? ''))}',
+        );
+        return;
+      }
       final state = await Veilid.instance.getVeilidState();
       final a = state.attachment;
       // A fix that failed while the network was down should go out as soon as
@@ -277,31 +312,6 @@ class VeilidService {
         _scheduleFixFlush();
       }
       final n = state.network;
-      final share = SharingStateNotifier.instance;
-      if (!share.isPaused != (_lastPauseReason == 'no')) {
-        _lastPauseReason = share.isPaused
-            ? (share.userIncognito
-                ? 'incognito'
-                : share.pausedAtHome
-                    ? 'home'
-                    : share.pausedForBattery
-                        ? 'battery'
-                        : 'yes')
-            : 'no';
-        DiagnosticsLog.instance.log('PAUSE',
-            _lastPauseReason == 'no'
-                ? 'sharing resumed'
-                : 'sharing paused ($_lastPauseReason)');
-      }
-      final pause = !share.isPaused
-          ? 'no'
-          : share.userIncognito
-              ? 'incognito'
-              : share.pausedAtHome
-                  ? 'home'
-                  : share.pausedForBattery
-                      ? 'battery'
-                      : 'yes';
       DiagnosticsLog.instance.log(
         'VEILID',
         'state=${a.state.name} inet=${a.publicInternetReady} '
