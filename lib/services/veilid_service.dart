@@ -269,6 +269,13 @@ class VeilidService {
     try {
       final state = await Veilid.instance.getVeilidState();
       final a = state.attachment;
+      // A fix that failed while the network was down should go out as soon as
+      // the node is usable again, without waiting for a lifecycle event.
+      if (_pendingFix != null &&
+          a.publicInternetReady &&
+          a.state.name.startsWith('attached')) {
+        _scheduleFixFlush();
+      }
       final n = state.network;
       final share = SharingStateNotifier.instance;
       if (!share.isPaused != (_lastPauseReason == 'no')) {
@@ -1847,7 +1854,7 @@ class VeilidService {
       await _clearPendingFix();
     } else {
       DiagnosticsLog.instance.log(
-          'SEND', 'no contact accepted the fix; kept for retry');
+          'OUTBOX', 'no contact accepted the fix; kept for retry');
     }
   }
 
@@ -1885,7 +1892,7 @@ class VeilidService {
       final map = jsonDecode(raw);
       if (map is Map<String, dynamic>) {
         _pendingFix = map;
-        DiagnosticsLog.instance.log('SEND', 'pending fix restored');
+        DiagnosticsLog.instance.log('OUTBOX', 'pending fix restored');
       }
     } catch (_) {}
   }
@@ -1901,9 +1908,18 @@ class VeilidService {
       await _clearPendingFix();
       return;
     }
+    // Do not deliver a position from the distant past after a long pause.
+    final storedAt = DateTime.tryParse(fix['ts'] as String? ?? '');
+    if (storedAt != null &&
+        DateTime.now().toUtc().difference(storedAt.toUtc()) >
+            const Duration(minutes: 30)) {
+      DiagnosticsLog.instance.log('OUTBOX', 'pending fix expired; dropped');
+      await _clearPendingFix();
+      return;
+    }
     _flushingFix = true;
     try {
-      DiagnosticsLog.instance.log('SEND', 'retrying pending fix');
+      DiagnosticsLog.instance.log('OUTBOX', 'retrying pending fix');
       final delivered = _parked
           ? await _whileParkedWindow(
               'pending fix',
@@ -1918,10 +1934,10 @@ class VeilidService {
               isCharging: fix['charging'] as bool?);
       if (delivered > 0) {
         await _clearPendingFix();
-        DiagnosticsLog.instance.log('SEND', 'pending fix delivered');
+        DiagnosticsLog.instance.log('OUTBOX', 'pending fix delivered');
       }
     } catch (e) {
-      DiagnosticsLog.instance.log('SEND', 'pending fix retry failed: $e');
+      DiagnosticsLog.instance.log('OUTBOX', 'pending fix retry failed: $e');
     } finally {
       _flushingFix = false;
     }
@@ -2023,7 +2039,7 @@ class VeilidService {
         if (!transient) return false;
         if (attempt == 2) {
           DiagnosticsLog.instance.log(
-              'SEND', 'message failed after retries: $text');
+              'OUTBOX', 'message failed after retries: $text');
           return false;
         }
         await Future<void>.delayed(Duration(seconds: 3 * (attempt + 1)));
