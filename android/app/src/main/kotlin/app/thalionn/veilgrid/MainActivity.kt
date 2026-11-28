@@ -1,8 +1,13 @@
 package app.thalionn.veilgrid
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -21,6 +26,19 @@ class MainActivity : FlutterActivity() {
 
     // In-app updates distributed through GitHub Releases.
     private val updaterChannel = "app.thalionn.veilgrid/updater"
+
+    // Hardware significant-motion wake (one-shot trigger sensor).
+    private val motionChannel = "app.thalionn.veilgrid/motion"
+    private var motionChannelRef: MethodChannel? = null
+    private var motionListener: TriggerEventListener? = null
+
+    private val sensorManager: SensorManager by lazy {
+        getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    }
+
+    private val significantMotionSensor: Sensor? by lazy {
+        sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -51,6 +69,22 @@ class MainActivity : FlutterActivity() {
                 // the location foreground service (GH #302); moveTaskToBack
                 // keeps the service alive, matching Home-button behaviour.
                 "moveTaskToBack" -> result.success(moveTaskToBack(true))
+                else -> result.notImplemented()
+            }
+        }
+
+        val motion = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            motionChannel,
+        )
+        motionChannelRef = motion
+        motion.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> result.success(armSignificantMotion())
+                "stop" -> {
+                    disarmSignificantMotion()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -138,6 +172,30 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /// Arms the one-shot significant-motion sensor. It fires once on real
+    /// movement and is re-armed from the trigger callback.
+    private fun armSignificantMotion(): Boolean {
+        val sensor = significantMotionSensor ?: return false
+        motionListener?.let { sensorManager.cancelTriggerSensor(it, sensor) }
+        val listener = object : TriggerEventListener() {
+            override fun onTrigger(event: TriggerEvent) {
+                motionChannelRef?.invokeMethod("onSignificantMotion", null)
+                sensorManager.requestTriggerSensor(this, sensor)
+            }
+        }
+        motionListener = listener
+        return sensorManager.requestTriggerSensor(listener, sensor)
+    }
+
+    private fun disarmSignificantMotion() {
+        val sensor = significantMotionSensor
+        val listener = motionListener
+        if (sensor != null && listener != null) {
+            sensorManager.cancelTriggerSensor(listener, sensor)
+        }
+        motionListener = null
     }
 
     private fun apkMatchesInstalledApp(file: File): Boolean {

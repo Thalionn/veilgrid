@@ -78,6 +78,7 @@ class VeilidService {
   static const _pendingLinkInviterPrefKey = 'pending_link_inviter';
   static const _pendingLinkTokenPrefKey = 'pending_link_token';
   static const _pendingLinkSincePrefKey = 'pending_link_since';
+  static const _pendingFixPrefKey = 'pending_fix';
   // User-secret key (Veilid protected store) for the identity keypair.
   static const _myKeyPairSecretKey = 'grid_identity_keypair';
 
@@ -105,6 +106,11 @@ class VeilidService {
   int _locCount = 0;
   DateTime? _lastLocAt;
   String _lastPauseReason = 'no';
+
+  // Last fix that has not been confirmed delivered. Persisted so a send that
+  // fails while the node or the recipient is away is retried on reconnect.
+  Map<String, dynamic>? _pendingFix;
+  bool _flushingFix = false;
 
 
   // My current route id, so a RouteChange update can tell when it died.
@@ -235,6 +241,7 @@ class VeilidService {
     await _restoreContacts();
     await _loadLinkBackToken();
     _scheduleLinkFlush();
+    _scheduleFixFlush();
 
     // The app can be backgrounded while the node is still starting, in which
     // case the lifecycle callback ran before `_started` was set. Arm the park
@@ -295,6 +302,7 @@ class VeilidService {
         'peers=${n.peers.length} down=${n.bpsDown} up=${n.bpsUp} '
         'net=${a.estimatedNetworkSize} pause=$pause '
         'tx=${_age(_lastSendAt)}/$_sendCount rx=${_age(_lastLocAt)}/$_locCount '
+        'pending=${_age(_pendingFix == null ? null : DateTime.tryParse(_pendingFix!['ts'] as String? ?? ''))} '
         'parked=$_parked fg=$_foreground '
         'moving=$_moving '
         'idle=${DateTime.now().difference(_lastMovementAt).inSeconds}s',
@@ -433,6 +441,7 @@ class VeilidService {
           _windowOpen = true;
           DiagnosticsLog.instance.log('VEILID', 'ATTACH sync window');
           _scheduleLinkFlush();
+          _scheduleFixFlush();
         } catch (e) {
           DiagnosticsLog.instance.log('VEILID', 'sync window failed: $e');
           _scheduleSync();
@@ -464,6 +473,7 @@ class VeilidService {
           _windowOpen = false;
           DiagnosticsLog.instance.log('VEILID', 'ATTACH $reason');
           _scheduleLinkFlush();
+          _scheduleFixFlush();
         } catch (e) {
           DiagnosticsLog.instance.log('VEILID', 'ATTACH $reason failed: $e');
         }
@@ -561,6 +571,7 @@ class VeilidService {
       ..clear()
       ..addAll(nicknames ?? const <String>[]);
     await _loadPendingLink();
+    await _loadPendingFix();
     await _restoreContactLocations();
     _nicknamesMigrated =
         prefs.getBool(_nicknamesMigratedPrefKey) ?? false;
@@ -1818,24 +1829,111 @@ class VeilidService {
     // Never sign or transmit a GPS value that could crash a recipient.
     if (!isFiniteLatLng(lat, lng)) return;
     await _ensureStarted();
-    if (_parked) {
-      // A scheduled heartbeat should not leave the node attached all day.
-      await _whileParkedWindow(
-        'send window',
-        () => _sendLocationNow(lat, lng,
+    await _setPendingFix(lat, lng,
+        accuracy: accuracy, batteryLevel: batteryLevel, isCharging: isCharging);
+    final delivered = _parked
+        ? await _whileParkedWindow(
+            'send window',
+            () => _sendLocationNow(lat, lng,
+                accuracy: accuracy,
+                batteryLevel: batteryLevel,
+                isCharging: isCharging),
+          )
+        : await _sendLocationNow(lat, lng,
             accuracy: accuracy,
             batteryLevel: batteryLevel,
-            isCharging: isCharging),
-      );
-      return;
+            isCharging: isCharging);
+    if (delivered > 0) {
+      await _clearPendingFix();
+    } else {
+      DiagnosticsLog.instance.log(
+          'SEND', 'no contact accepted the fix; kept for retry');
     }
-    await _sendLocationNow(lat, lng,
-        accuracy: accuracy,
-        batteryLevel: batteryLevel,
-        isCharging: isCharging);
   }
 
-  Future<void> _sendLocationNow(
+  Future<void> _setPendingFix(
+    double lat,
+    double lng, {
+    double? accuracy,
+    double? batteryLevel,
+    bool? isCharging,
+  }) async {
+    _pendingFix = <String, dynamic>{
+      'lat': lat,
+      'lng': lng,
+      'accuracy': accuracy,
+      'battery': batteryLevel,
+      'charging': isCharging,
+      'ts': DateTime.now().toUtc().toIso8601String(),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pendingFixPrefKey, jsonEncode(_pendingFix));
+  }
+
+  Future<void> _clearPendingFix() async {
+    if (_pendingFix == null) return;
+    _pendingFix = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_pendingFixPrefKey);
+  }
+
+  Future<void> _loadPendingFix() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingFixPrefKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final map = jsonDecode(raw);
+      if (map is Map<String, dynamic>) {
+        _pendingFix = map;
+        DiagnosticsLog.instance.log('SEND', 'pending fix restored');
+      }
+    } catch (_) {}
+  }
+
+  /// Sends the last unconfirmed fix after a (re)attach.
+  Future<void> _flushPendingFix() async {
+    final fix = _pendingFix;
+    if (fix == null || _flushingFix || !_started) return;
+    if (SharingStateNotifier.instance.isPaused) return;
+    final lat = (fix['lat'] as num?)?.toDouble();
+    final lng = (fix['lng'] as num?)?.toDouble();
+    if (lat == null || lng == null || !isFiniteLatLng(lat, lng)) {
+      await _clearPendingFix();
+      return;
+    }
+    _flushingFix = true;
+    try {
+      DiagnosticsLog.instance.log('SEND', 'retrying pending fix');
+      final delivered = _parked
+          ? await _whileParkedWindow(
+              'pending fix',
+              () => _sendLocationNow(lat, lng,
+                  accuracy: (fix['accuracy'] as num?)?.toDouble(),
+                  batteryLevel: (fix['battery'] as num?)?.toDouble(),
+                  isCharging: fix['charging'] as bool?),
+            )
+          : await _sendLocationNow(lat, lng,
+              accuracy: (fix['accuracy'] as num?)?.toDouble(),
+              batteryLevel: (fix['battery'] as num?)?.toDouble(),
+              isCharging: fix['charging'] as bool?);
+      if (delivered > 0) {
+        await _clearPendingFix();
+        DiagnosticsLog.instance.log('SEND', 'pending fix delivered');
+      }
+    } catch (e) {
+      DiagnosticsLog.instance.log('SEND', 'pending fix retry failed: $e');
+    } finally {
+      _flushingFix = false;
+    }
+  }
+
+  void _scheduleFixFlush() {
+    if (_pendingFix == null) return;
+    unawaited(Future<void>.delayed(
+        const Duration(seconds: 2), _flushPendingFix));
+  }
+
+  Future<int> _sendLocationNow(
     double lat,
     double lng, {
     double? accuracy,
@@ -1845,7 +1943,7 @@ class VeilidService {
     final context = _routingContext;
     // Snapshot the list: adds/removes can land while we await below.
     final addresses = List<String>.from(_contactAddresses);
-    if (context == null || addresses.isEmpty) return;
+    if (context == null || addresses.isEmpty) return 0;
 
     // Quantize to the precision the signature covers (sub-centimetre), so the
     // signed bytes and the transmitted value are identical.
@@ -1885,12 +1983,14 @@ class VeilidService {
       'sig': signature,
     });
     final bytes = Uint8List.fromList(utf8.encode(payload));
+    var delivered = 0;
     for (final address in addresses) {
       if (_pausedAddresses.contains(address)) continue;
       try {
         final routeId = await _routeFor(address);
         final ok = await _sendAppMessage(routeId, bytes);
         if (ok) {
+          delivered++;
           _sendCount++;
           _lastSendAt = DateTime.now();
         }
@@ -1901,6 +2001,7 @@ class VeilidService {
         debugPrint('[Veilid] sendLocation failed for ${_maskAddress(address)}: $e');
       }
     }
+    return delivered;
   }
 
   /// Sends one app message, retrying briefly when the node is still attaching.

@@ -12,6 +12,7 @@ import 'package:grid_frontend/services/location/location_dispatch.dart';
 import 'package:grid_frontend/services/sharing_state_notifier.dart';
 import 'package:grid_frontend/services/veilid_service.dart';
 import 'package:grid_frontend/services/location/home_geofence_service.dart';
+import 'package:grid_frontend/services/motion_wake_service.dart';
 import 'package:grid_frontend/services/battery_guard.dart';
 import 'package:grid_frontend/services/map_data_saver.dart';
 import 'package:grid_frontend/services/places_service.dart';
@@ -60,6 +61,14 @@ Future<void> _startLocation() async {
     await LocationManager.instance.startTracking();
     // Start the home geofence once tracking is up (auto-pause at home).
     await HomeGeofenceService.instance.start();
+
+    // A hardware motion trigger wakes a parked node and re-checks the home
+    // radius, so leaving home resumes sharing even on the passive tier.
+    MotionWakeService.instance.onMotion = () {
+      VeilidService.instance.setMoving(true);
+      HomeGeofenceService.instance.onActivity('significant_motion');
+    };
+    await MotionWakeService.instance.start();
   } catch (e) {
     debugPrint('[Location] start failed (non-fatal): $e');
   }
