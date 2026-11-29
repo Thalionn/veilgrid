@@ -90,3 +90,4 @@ maestro-core-debug-*/
 
 # Generated per build by the Flutter tool
 android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+qa-out/
