@@ -412,7 +412,9 @@ class VeilidService {
   /// Location hook: called on every fix. Movement keeps the node attached for
   /// the whole trip; going still starts the park countdown.
   void setMoving(bool moving) {
-    if (moving && !_moving) _movingSince = DateTime.now();
+    // Refresh on every moving fix, not only the transition, so a continuous
+    // drive cannot look stale and a lone motion trigger expires quickly.
+    if (moving) _movingSince = DateTime.now();
     _moving = moving;
     if (!moving) return;
     _lastMovementAt = DateTime.now();
@@ -437,7 +439,7 @@ class VeilidService {
         // attached forever.
         final movingStale = _moving &&
             DateTime.now().difference(_movingSince) >
-                const Duration(minutes: 10);
+                const Duration(minutes: 3);
         if (_moving && !movingStale) {
           _parkTimer = Timer(const Duration(minutes: 1), () {
             _parkTimer = null;

@@ -35,9 +35,10 @@ def parse_uid(batt: str, uid: int) -> dict:
     # Its breakdown follows on the next indented line(s).
     block = ""
     if head:
-        start = head.end()
-        rest = batt[start:].splitlines()[1:4]
-        block = "\n".join(rest)
+        rest = batt[head.end():].splitlines()
+        # rest[0] is the remainder of the UID total line; rest[1] is the
+        # component breakdown. Never include later UIDs.
+        block = rest[1] if len(rest) > 1 else ""
 
     components: dict[str, dict] = {}
     for key, mah, dur in COMP_RE.findall(block):
