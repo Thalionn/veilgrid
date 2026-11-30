@@ -158,10 +158,31 @@ t_hygiene() {
 t_outbox() {
   echo "--- outbox: offline send and delivery ---"
   if ! have_emu; then skip "emulator $EMU not available"; return; fi
+  e shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+  sleep 5
   e shell cmd connectivity airplane-mode enable >/dev/null 2>&1
   sleep 3
-  # The emulator map screen's share button (1080-wide portrait layout).
-  e shell input tap 1017 137 >/dev/null 2>&1
+  # Locate the share button instead of hard-coding a layout.
+  e shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  e pull /sdcard/ui.xml "$OUT/raw/peer-ui.xml" >/dev/null 2>&1
+  local xy
+  xy="$(python3 - "$OUT/raw/peer-ui.xml" <<'PYTAP'
+import re, sys, xml.etree.ElementTree as ET
+try:
+    tree = ET.parse(sys.argv[1])
+except Exception:
+    print("1017 137"); raise SystemExit
+for n in tree.iter("node"):
+    if "Share my location" in (n.get("content-desc") or ""):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+else:
+    print("1017 137")
+PYTAP
+)"
+  # shellcheck disable=SC2086
+  e shell input tap $xy >/dev/null 2>&1
   sleep 15
   e logcat -d > "$OUT/raw/outbox-offline.log"
   if grep -q 'OUTBOX no contact accepted the fix; kept for retry' "$OUT/raw/outbox-offline.log"; then
