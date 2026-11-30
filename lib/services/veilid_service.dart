@@ -1732,10 +1732,18 @@ class VeilidService {
   /// A contact confirms it verified one of our messages. This is the closest
   /// thing to a read receipt the protocol can offer without a server.
   Future<void> _handleReceipt(Map<String, dynamic> payload) async {
+    DiagnosticsLog.instance.log('RECEIPT', 'received');
     try {
-      if (payload['v'] != 1) return;
+      if (payload['v'] != 1) {
+        DiagnosticsLog.instance.log('RECEIPT', 'rejected: version');
+        return;
+      }
       final from = payload['from'];
-      if (from is! String || !_contactAddresses.contains(from)) return;
+      if (from is! String || !_contactAddresses.contains(from)) {
+        DiagnosticsLog.instance.log(
+            'RECEIPT', 'rejected: unknown sender');
+        return;
+      }
       final tsRaw = payload['ts'];
       final nonce = payload['nonce'];
       final ref = payload['ref'];
@@ -1744,14 +1752,19 @@ class VeilidService {
           nonce is! String ||
           ref is! String ||
           signature is! String) {
+        DiagnosticsLog.instance.log('RECEIPT', 'rejected: missing fields');
         return;
       }
       final ts = DateTime.tryParse(tsRaw);
       if (ts == null ||
           DateTime.now().toUtc().difference(ts.toUtc()).abs() > _maxClockSkew) {
+        DiagnosticsLog.instance.log('RECEIPT', 'rejected: stale timestamp');
         return;
       }
-      if (_seenNonces.contains(nonce)) return;
+      if (_seenNonces.contains(nonce)) {
+        DiagnosticsLog.instance.log('RECEIPT', 'rejected: replay');
+        return;
+      }
       final canonical = [
         'grid-receipt-v1',
         from,
@@ -1760,9 +1773,14 @@ class VeilidService {
         ref,
       ].join('\n');
       final key = await _publicKeyFor(from);
-      if (key == null ||
-          !await _verifySignature(
-              key, Uint8List.fromList(utf8.encode(canonical)), signature)) {
+      if (key == null) {
+        DiagnosticsLog.instance.log(
+            'RECEIPT', 'rejected: identity key unavailable');
+        return;
+      }
+      if (!await _verifySignature(
+          key, Uint8List.fromList(utf8.encode(canonical)), signature)) {
+        DiagnosticsLog.instance.log('RECEIPT', 'rejected: bad signature');
         return;
       }
       _seenNonces.add(nonce);
@@ -1777,6 +1795,8 @@ class VeilidService {
   }
 
   Future<void> _sendReceipt(String to, String ref) async {
+    DiagnosticsLog.instance.log(
+        'RECEIPT', 'sending to ${_maskAddress(to)} (ref ${ref.length})');
     if (ref.isEmpty) return;
     final context = _routingContext;
     if (context == null) return;
@@ -1807,7 +1827,11 @@ class VeilidService {
           TargetRouteId(routeId: routeId),
           Uint8List.fromList(utf8.encode(payload)),
         );
-      } catch (_) {
+        DiagnosticsLog.instance.log(
+            'RECEIPT', 'sent to ${_maskAddress(to)}');
+      } catch (first) {
+        DiagnosticsLog.instance.log(
+            'RECEIPT', 'first attempt failed: $first');
         _contactRoutes.remove(to);
         _contactRouteResolvedAt.remove(to);
         final routeId = await _routeFor(to);
@@ -1815,6 +1839,8 @@ class VeilidService {
           TargetRouteId(routeId: routeId),
           Uint8List.fromList(utf8.encode(payload)),
         );
+        DiagnosticsLog.instance.log(
+            'RECEIPT', 'sent to ${_maskAddress(to)} (retry)');
       }
     } catch (e) {
       debugPrint('[Veilid] receipt send failed: $e');
