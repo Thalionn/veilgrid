@@ -13,6 +13,7 @@ import 'package:grid_frontend/services/sharing_state_notifier.dart';
 import 'package:grid_frontend/services/veilid_service.dart';
 import 'package:grid_frontend/services/location/home_geofence_service.dart';
 import 'package:grid_frontend/services/motion_wake_service.dart';
+import 'package:grid_frontend/services/relay_client.dart';
 import 'package:grid_frontend/services/battery_guard.dart';
 import 'package:grid_frontend/services/map_data_saver.dart';
 import 'package:grid_frontend/services/places_service.dart';
@@ -38,6 +39,7 @@ Future<void> main() async {
     AvatarStore.instance.load(),
     MapPreferences.instance.load(),
     DiagnosticsLog.instance.load(),
+    RelayClient.instance.load(),
   ]);
   runApp(const GridApp());
   _startLocation();

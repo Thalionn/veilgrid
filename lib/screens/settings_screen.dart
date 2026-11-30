@@ -9,6 +9,8 @@ import 'package:grid_frontend/services/avatar_store.dart';
 import 'package:grid_frontend/services/location/home_geofence_service.dart';
 import 'package:grid_frontend/screens/battery_settings_screen.dart';
 import 'package:grid_frontend/screens/map_settings_screen.dart';
+import 'package:grid_frontend/screens/relay_settings_screen.dart';
+import 'package:grid_frontend/services/relay_client.dart';
 import 'package:grid_frontend/services/location_manager.dart';
 import 'package:grid_frontend/services/sharing_state_notifier.dart';
 import 'package:grid_frontend/services/theme_controller.dart';
@@ -393,6 +395,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
+          const SizedBox(height: 12),
+          _sectionLabel(context, 'Network'),
+          ListTile(
+            leading: const Icon(Icons.dns_outlined),
+            title: const Text('Relay (experimental)'),
+            subtitle: Text(RelayClient.instance.configured
+                ? (RelayClient.instance.enabled
+                    ? 'Connected · end-to-end encrypted'
+                    : 'Configured · disabled')
+                : 'Store-and-forward and delivery receipts'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const RelaySettingsScreen()),
+            ),
+          ),
           const SizedBox(height: 12),
           _sectionLabel(context, 'Security'),
           if (VeilidService.instance.identityStoreInsecure)

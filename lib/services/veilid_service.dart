@@ -856,6 +856,7 @@ class VeilidService {
       'from': from,
       'routeId': update.routeId,
       'sender': update.sender?.toString(),
+      'nonce': nonce,
       'ts': now,
       if (battery != null) 'battery': battery,
       if (charging != null) 'charging': charging,
@@ -1500,6 +1501,20 @@ class VeilidService {
     } catch (e) {
       debugPrint('[Veilid] restore locations failed: $e');
     }
+  }
+
+  /// Public wrapper for other services that need a signature from the
+  /// identity key (the relay auth challenge and encrypted envelopes).
+  Future<String> signText(String canonical) => _signText(canonical);
+
+  /// Record that [address] confirmed one of our messages.
+  void markDelivered(String address, String ref) {
+    _delivery[address] = <String, dynamic>{'ref': ref, 'at': DateTime.now()};
+    _locationController.add(<String, dynamic>{
+      'type': 'delivery',
+      'from': address,
+      'ref': ref,
+    });
   }
 
   Future<String> _signText(String canonical) async {
