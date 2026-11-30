@@ -1802,7 +1802,7 @@ class VeilidService {
       }
       _seenNonces.add(nonce);
       if (_seenNonces.length > 512) _seenNonces.remove(_seenNonces.first);
-      _delivery[from] = <String, dynamic>{'ref': ref, 'at': DateTime.now()};
+      markDelivered(from, ref);
       _windowHadTraffic = true;
       DiagnosticsLog.instance.log(
           'RECEIPT', 'delivered to ${_maskAddress(from)}');
