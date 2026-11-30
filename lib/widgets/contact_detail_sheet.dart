@@ -101,6 +101,7 @@ class _ContactDetailSheetState extends State<ContactDetailSheet> {
     }
 
     String? lastSeen;
+    DateTime? lastFixAt;
     String? distance;
     int? battery;
     bool charging = false;
@@ -113,6 +114,7 @@ class _ContactDetailSheetState extends State<ContactDetailSheet> {
       charging = loc['charging'] == true;
       final ts = loc['ts'];
       lastSeen = ts is DateTime ? ts.toIso8601String() : null;
+      lastFixAt = ts is DateTime ? ts : null;
       final lat = (loc['lat'] as num?)?.toDouble();
       final lng = (loc['lng'] as num?)?.toDouble();
       final me = LocationManager.instance.currentLatLng;
@@ -194,8 +196,38 @@ class _ContactDetailSheetState extends State<ContactDetailSheet> {
                     lastSeen == null ? '—' : TimeAgoFormatter.format(lastSeen)),
                 const SizedBox(width: 16),
                 _infoTile(context, 'Distance', distance ?? '—'),
+                const SizedBox(width: 16),
+                _infoTile(
+                    context,
+                    'Delivered',
+                    VeilidService.instance.deliveryAt(widget.address) == null
+                        ? '—'
+                        : TimeAgoFormatter.format(VeilidService.instance
+                            .deliveryAt(widget.address)!
+                            .toIso8601String())),
               ],
             ),
+            if (lastFixAt != null &&
+                DateTime.now().difference(lastFixAt).inMinutes >= 10) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.schedule, size: 15, color: c.danger),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'No updates for '
+                      '${DateTime.now().difference(lastFixAt).inMinutes}m — '
+                      'they may be parked or offline.',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: c.danger),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

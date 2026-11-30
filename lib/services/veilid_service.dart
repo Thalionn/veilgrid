@@ -107,6 +107,19 @@ class VeilidService {
   DateTime? _lastLocAt;
   String _lastPauseReason = 'no';
 
+  // Delivery receipts: address -> {ref, at}. A contact that verified one of
+  // our messages signs a receipt back, which is the closest thing to "seen".
+  final Map<String, Map<String, dynamic>> _delivery = {};
+  DateTime? deliveryAt(String address) =>
+      _delivery[address]?['at'] is DateTime
+          ? _delivery[address]!['at'] as DateTime
+          : null;
+
+  // Adaptive sync: back off when parked windows carry no traffic.
+  Duration _syncCurrent = _syncEvery;
+  int _quietWindows = 0;
+  bool _windowHadTraffic = false;
+
   // Last fix that has not been confirmed delivered. Persisted so a send that
   // fails while the node or the recipient is away is retried on reconnect.
   Map<String, dynamic>? _pendingFix;
@@ -320,6 +333,7 @@ class VeilidService {
         'net=${a.estimatedNetworkSize} pause=$pause '
         'tx=${_age(_lastSendAt)}/$_sendCount rx=${_age(_lastLocAt)}/$_locCount '
         'pending=${_age(_pendingFix == null ? null : DateTime.tryParse(_pendingFix!['ts'] as String? ?? ''))} '
+        'sync=${_syncCurrent.inMinutes}m '
         'parked=$_parked fg=$_foreground '
         'moving=$_moving '
         'idle=${DateTime.now().difference(_lastMovementAt).inSeconds}s',
@@ -357,6 +371,18 @@ class VeilidService {
 
   /// True while the node is detached as part of the background duty cycle.
   bool get nodeParked => _parked;
+
+  /// Inviter of a two-way link that has not answered with a profile yet.
+  String? get pendingLinkInviter => _pendingLinkInviter;
+
+  /// When the pending link request was first queued.
+  DateTime? get pendingLinkSince => _pendingLinkSince;
+
+  /// Re-send the pending link request now.
+  Future<void> resendPendingLink() => _flushPendingLink();
+
+  /// Stop waiting for the inviter (the user can re-scan later).
+  void cancelPendingLink() => _clearPendingLink('cancelled by user');
 
   /// Serializes attach/detach so a sync window cannot race an app resume.
   Future<T> _serialize<T>(Future<T> Function() op) {
@@ -451,10 +477,15 @@ class VeilidService {
 
   void _scheduleSync() {
     if (!_parked || _syncTimer != null) return;
-    _syncTimer = Timer(_syncEvery, () {
+    _syncTimer = Timer(_syncCurrent, () {
       _syncTimer = null;
       unawaited(_openWindow());
     });
+  }
+
+  void _resetSyncBackoff() {
+    _syncCurrent = _syncEvery;
+    _quietWindows = 0;
   }
 
   Future<void> _openWindow() => _serialize(() async {
@@ -463,6 +494,7 @@ class VeilidService {
           await Veilid.instance.attach();
           await publishMyRoute();
           _windowOpen = true;
+          _windowHadTraffic = _pendingFix != null || _pendingLinkInviter != null;
           DiagnosticsLog.instance.log('VEILID', 'ATTACH sync window');
           _scheduleLinkFlush();
           _scheduleFixFlush();
@@ -484,12 +516,26 @@ class VeilidService {
         } catch (e) {
           DiagnosticsLog.instance.log('VEILID', 'sync window detach failed: $e');
         }
+        if (_windowHadTraffic) {
+          if (_syncCurrent != _syncEvery) {
+            DiagnosticsLog.instance.log(
+                'VEILID', 'sync interval reset to ${_syncEvery.inMinutes}m (traffic)');
+          }
+          _resetSyncBackoff();
+        } else if (_quietWindows < 2) {
+          _quietWindows++;
+          final minutes = _syncEvery.inMinutes * (1 + _quietWindows);
+          _syncCurrent = Duration(minutes: minutes.clamp(5, 15));
+          DiagnosticsLog.instance.log(
+              'VEILID', 'sync interval -> ${_syncCurrent.inMinutes}m (quiet)');
+        }
         _scheduleSync();
       });
 
   Future<void> _resume(String reason) => _serialize(() async {
         if (!_started || !_parked) return;
         _cancelTimers();
+        _resetSyncBackoff();
         try {
           await Veilid.instance.attach();
           await publishMyRoute();
@@ -676,6 +722,7 @@ class VeilidService {
   /// unauthenticated peer can no longer move markers, poison a trail, or
   /// trigger fake alerts.
   Future<void> _handleAppMessage(VeilidAppMessage update) async {
+    _windowHadTraffic = true;
     final Map<String, dynamic> payload;
     try {
       final decoded = jsonDecode(utf8.decode(update.message));
@@ -694,6 +741,10 @@ class VeilidService {
     }
     if (payload['type'] == 'link_request') {
       await _handleLinkRequest(payload);
+      return;
+    }
+    if (payload['type'] == 'receipt') {
+      await _handleReceipt(payload);
       return;
     }
     if (payload['type'] != 'location') return;
@@ -813,6 +864,7 @@ class VeilidService {
     _contactLocations[from] = loc;
     _locCount++;
     _lastLocAt = now;
+    unawaited(_sendReceipt(from, nonce));
     // Keep the last known position across restarts so the marker does not
     // vanish until the contact sends again.
     if (now.difference(_lastLocationPersist) >= const Duration(seconds: 30)) {
@@ -1538,6 +1590,7 @@ class VeilidService {
     await _persistPendingLink();
     DiagnosticsLog.instance.log(
         'LINK', 'link-back queued for ${_maskAddress(inviter)}');
+    _contactsChangedController.add(null);
     await _flushPendingLink();
   }
 
@@ -1624,6 +1677,7 @@ class VeilidService {
     _linkRetryTimer?.cancel();
     _linkRetryTimer = null;
     unawaited(_persistPendingLink());
+    _contactsChangedController.add(null);
   }
 
   void _scheduleLinkFlush() {
@@ -1673,6 +1727,98 @@ class VeilidService {
     DiagnosticsLog.instance.log(
         'LINK', 'link-back retry in ${delay.inSeconds}s');
     _linkRetryTimer = Timer(delay, () => unawaited(_flushPendingLink()));
+  }
+
+  /// A contact confirms it verified one of our messages. This is the closest
+  /// thing to a read receipt the protocol can offer without a server.
+  Future<void> _handleReceipt(Map<String, dynamic> payload) async {
+    try {
+      if (payload['v'] != 1) return;
+      final from = payload['from'];
+      if (from is! String || !_contactAddresses.contains(from)) return;
+      final tsRaw = payload['ts'];
+      final nonce = payload['nonce'];
+      final ref = payload['ref'];
+      final signature = payload['sig'];
+      if (tsRaw is! String ||
+          nonce is! String ||
+          ref is! String ||
+          signature is! String) {
+        return;
+      }
+      final ts = DateTime.tryParse(tsRaw);
+      if (ts == null ||
+          DateTime.now().toUtc().difference(ts.toUtc()).abs() > _maxClockSkew) {
+        return;
+      }
+      if (_seenNonces.contains(nonce)) return;
+      final canonical = [
+        'grid-receipt-v1',
+        from,
+        tsRaw,
+        nonce,
+        ref,
+      ].join('\n');
+      final key = await _publicKeyFor(from);
+      if (key == null ||
+          !await _verifySignature(
+              key, Uint8List.fromList(utf8.encode(canonical)), signature)) {
+        return;
+      }
+      _seenNonces.add(nonce);
+      if (_seenNonces.length > 512) _seenNonces.remove(_seenNonces.first);
+      _delivery[from] = <String, dynamic>{'ref': ref, 'at': DateTime.now()};
+      _windowHadTraffic = true;
+      DiagnosticsLog.instance.log(
+          'RECEIPT', 'delivered to ${_maskAddress(from)}');
+    } catch (e) {
+      debugPrint('[Veilid] receipt handling failed: $e');
+    }
+  }
+
+  Future<void> _sendReceipt(String to, String ref) async {
+    if (ref.isEmpty) return;
+    final context = _routingContext;
+    if (context == null) return;
+    try {
+      final from = await myAddress();
+      final ts = DateTime.now().toUtc().toIso8601String();
+      final nonce = _newNonce();
+      final canonical = [
+        'grid-receipt-v1',
+        from,
+        ts,
+        nonce,
+        ref,
+      ].join('\n');
+      final signature = await _signText(canonical);
+      final payload = jsonEncode({
+        'type': 'receipt',
+        'v': 1,
+        'from': from,
+        'ts': ts,
+        'nonce': nonce,
+        'ref': ref,
+        'sig': signature,
+      });
+      try {
+        final routeId = await _routeFor(to);
+        await context.appMessage(
+          TargetRouteId(routeId: routeId),
+          Uint8List.fromList(utf8.encode(payload)),
+        );
+      } catch (_) {
+        _contactRoutes.remove(to);
+        _contactRouteResolvedAt.remove(to);
+        final routeId = await _routeFor(to);
+        await context.appMessage(
+          TargetRouteId(routeId: routeId),
+          Uint8List.fromList(utf8.encode(payload)),
+        );
+      }
+    } catch (e) {
+      debugPrint('[Veilid] receipt send failed: $e');
+    }
   }
 
   Future<void> _handleProfile(Map<String, dynamic> payload) async {
@@ -2020,12 +2166,21 @@ class VeilidService {
     for (final address in addresses) {
       if (_pausedAddresses.contains(address)) continue;
       try {
-        final routeId = await _routeFor(address);
-        final ok = await _sendAppMessage(routeId, bytes);
+        var routeId = await _routeFor(address);
+        var ok = await _sendAppMessage(routeId, bytes);
+        if (!ok) {
+          // The cached route can be dead while the record still points at a
+          // stale blob. Re-resolve once before giving up.
+          _contactRoutes.remove(address);
+          _contactRouteResolvedAt.remove(address);
+          routeId = await _routeFor(address);
+          ok = await _sendAppMessage(routeId, bytes);
+        }
         if (ok) {
           delivered++;
           _sendCount++;
           _lastSendAt = DateTime.now();
+          _windowHadTraffic = true;
         }
       } catch (e) {
         // Clear the cache so the next send re-resolves a possibly-dead route.

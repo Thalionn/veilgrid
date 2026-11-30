@@ -18,6 +18,7 @@ import 'package:grid_frontend/widgets/grid/grid_contact_row.dart';
 import 'package:grid_frontend/widgets/grid/grid_mono.dart';
 import 'package:grid_frontend/widgets/grid/grid_status_pill.dart';
 import 'package:grid_frontend/widgets/grid/grid_address_qr.dart';
+import 'package:grid_frontend/utilities/time_ago_formatter.dart';
 import 'package:grid_frontend/widgets/contact_detail_sheet.dart';
 import 'package:grid_frontend/widgets/grid/tab_active.dart';
 
@@ -289,6 +290,10 @@ class _ContactsScreenState extends State<ContactsScreen> {
               onPressed: _openScan,
             ),
           ),
+          if (VeilidService.instance.pendingLinkInviter != null) ...[
+            const SizedBox(height: 16),
+            _pendingLinkCard(context, theme),
+          ],
           const SizedBox(height: 24),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -308,4 +313,73 @@ class _ContactsScreenState extends State<ContactsScreen> {
       ),
     );
   }
+
+  Widget _pendingLinkCard(BuildContext context, ThemeData theme) {
+    final inviter = VeilidService.instance.pendingLinkInviter!;
+    final since = VeilidService.instance.pendingLinkSince;
+    final name =
+        VeilidService.instance.getContactName(inviter) ?? _shortAddress(inviter);
+    final age = since == null
+        ? ''
+        : ' · sent ${TimeAgoFormatter.format(since.toIso8601String())}';
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.hourglass_top, size: 16, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Waiting for $name to link back$age',
+                      style: theme.textTheme.bodyMedium
+                          ?.copyWith(fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text('They have to accept the invite on their phone.',
+                style: theme.textTheme.bodySmall),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () async {
+                    await VeilidService.instance.resendPendingLink();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Link request resent')));
+                    }
+                  },
+                  child: const Text('Resend'),
+                ),
+                TextButton(
+                  onPressed: () {
+                    VeilidService.instance.cancelPendingLink();
+                    setState(() {});
+                  },
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _shortAddress(String address) {
+    final parts = address.split(':');
+    final key = parts.length >= 2 ? parts[1] : address;
+    return key.length > 8 ? '${key.substring(0, 8)}…' : key;
+  }
+
 }
