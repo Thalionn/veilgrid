@@ -67,3 +67,25 @@ release has a reference point.
   not comparable to a phone.
 - `battery` assumes the node is already parked (run `park` first, or use the
   suite).
+
+## Proxmox test peer
+
+A always-on Android 15 emulator runs on Proxmox as **VM 126**
+(`veilgrid-qa`, `10.27.27.126`), exposed to the LAN over ADB:
+
+```bash
+adb connect 10.27.27.126:5556
+EMU=10.27.27.126:5556 tool/qa/qa.sh outbox
+```
+
+- Host: Debian 12, 4 vCPU / 8 GB / 40 GB, nested KVM (`/dev/kvm`).
+- Services (inside the VM): `veilgrid-emulator.service` runs the headless
+  AVD `qa`; `veilgrid-adb-forward.service` forwards `0.0.0.0:5556` to the
+  emulator's ADB port.
+- Snapshot: `provisioned-2.3.20` on VM 126.
+- Mock location: `adb -s 10.27.27.126:5556 emu geo fix <lon> <lat> [alt] [sat] [knots]`.
+- Limitations: no significant-motion sensor (`MOTION ... unavailable`), no
+  Google Play, battery counters are not meaningful, ARM64 app runs through
+  the x86_64 image's translation layer.
+- The peer keeps its own Veilid identity; link it once from the phone and
+  keep it as a test contact (test data only, never family locations).
