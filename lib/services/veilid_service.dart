@@ -621,7 +621,13 @@ class VeilidService {
     Future<T> Function() work,
   ) async {
     await _serialize(() async {
-      await Veilid.instance.attach();
+      // A parked node has its core shut down, so an ad-hoc send window has to
+      // rebuild it before attaching.
+      if (!_started) {
+        await _ensureStarted();
+      } else {
+        await Veilid.instance.attach();
+      }
       await publishMyRoute();
       _windowOpen = true;
       DiagnosticsLog.instance.log('VEILID', 'ATTACH $reason');
@@ -640,6 +646,7 @@ class VeilidService {
           } catch (e) {
             DiagnosticsLog.instance.log('VEILID', 'DETACH $reason failed: $e');
           }
+          await _shutdownNode();
           _scheduleSync();
         });
       }
