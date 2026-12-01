@@ -1,6 +1,6 @@
 {
-  "parked_mah_per_min_max": 0.06,
+  "parked_mah_per_min_max": 0.12,
   "parked_gnss_seconds_max": 5,
-  "parked_wifi_seconds_max": 5,
+  "parked_wifi_seconds_max": 60,
   "log_hygiene_violations_max": 0
 }

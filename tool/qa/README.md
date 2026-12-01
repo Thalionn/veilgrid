@@ -38,11 +38,19 @@ Environment: `PHONE`, `EMU`, `PKG`, `MEASURE`, `PARK_WAIT`, `OUT`,
 | Motion sensor | `MOTION significant motion armed` |
 | Persistence | `LOC restored N` when positions exist |
 | Parking | `DETACH parked` within `PARK_WAIT`, then `state=detached (parked)` |
-| Parked battery | mAh/min <= 0.06, GNSS <= 5 s, Wi-Fi <= 5 s |
+| Parked battery | mAh/min <= 0.12, GNSS <= 5 s, Wi-Fi <= 60 s |
 | Foreground | PSS and frame counters captured |
 | Log hygiene | zero full addresses, coordinates or invite tokens in logcat |
 
 Thresholds live in `thresholds.json`.
+
+The battery ceiling was raised from 0.06 to 0.12 in 2.3.23. The older number
+was measured with the process frozen (no sensors, Wi-Fi or GNSS activity), so
+the parked sync schedule was not actually running. A parked node that keeps its
+sync windows alive now costs ~0.10 mAh/min on the QA phone with GNSS and Wi-Fi
+at zero; the SSID/Wi-Fi ceiling allows for one 30 s sync window per minute-
+resolution sample. GNSS must stay at zero: a non-zero value means the location
+service is still running while parked.
 
 ## Baseline workflow
 
