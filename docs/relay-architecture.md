@@ -118,9 +118,10 @@ UnifiedPush/ntfy wake ping (empty payload) plus a WorkManager fallback.
 
 Implemented (hybrid):
 
-- Every fix is sent P2P first. If the route fails (offline node, stale route,
-  restart), the same signed payload is posted to the relay, encrypted with the
-  family key. Adapters for receipt messages mirror this.
+- Every fix is sent P2P, and while the relay is on it is also mirrored there
+  (encrypted with the family key). Mirroring exists because a direct send can
+  report success into a stale route that the peer never sees; a failure-only
+  fallback missed those. Receipts are mirrored the same way.
 - The outbox counts a relayed fix as delivered and clears, instead of retrying
   a dead route forever.
 - Receipts are signed payloads on both paths, so "Delivered" means the receiver
@@ -163,6 +164,7 @@ avatars, history content.
    UI, battery/last-seen status, place event log, adaptive sync backoff.
 2. **Phase 2a/2b:** shipped in 2.3.22 — relay MVP with token auth, automatic
    membership, relayed locations and signed relayed receipts, id cursor.
+   **2.3.23** adds mirroring of every fix while the relay is on.
 3. **Phase 3:** background cadence/push, battery measurements for relay mode,
    history and web viewer.
 4. **Phase 4:** relay default, P2P fallback, migration and rekey flow.

@@ -95,7 +95,7 @@ t_park() {
   local prev_stay; prev_stay="$(p shell settings get global stay_on_while_plugged_in | tr -d '\r')"
   echo "${prev_stay:-null}" > "$OUT/raw/stay_on.txt"
   p shell settings put global stay_on_while_plugged_in 0 >/dev/null 2>&1
-  p shell input keyevent 26 >/dev/null 2>&1
+  p shell input keyevent 223 >/dev/null 2>&1
   local waited=0
   while [ "$waited" -lt "$PARK_WAIT" ]; do
     sleep 15; waited=$((waited+15))

@@ -2239,9 +2239,11 @@ class VeilidService {
     });
     final bytes = Uint8List.fromList(utf8.encode(payload));
     var delivered = 0;
-    final relayQueue = <String>[];
+    final direct = <String, bool>{};
+    final targets = <String>[];
     for (final address in addresses) {
       if (_pausedAddresses.contains(address)) continue;
+      targets.add(address);
       var sent = false;
       try {
         var routeId = await _routeFor(address);
@@ -2261,32 +2263,38 @@ class VeilidService {
         _contactRouteResolvedAt.remove(address);
         debugPrint('[Veilid] sendLocation failed for ${_maskAddress(address)}: $e');
       }
+      direct[address] = sent;
       if (sent) {
         delivered++;
         _sendCount++;
         _lastSendAt = DateTime.now();
         _windowHadTraffic = true;
-      } else {
-        relayQueue.add(address);
       }
     }
-    if (relayQueue.isNotEmpty) {
-      // Direct route unavailable: park the encrypted fix on the relay so it
-      // is delivered on the contact's next poll instead of waiting for a
-      // route that may never come back. Publish in parallel so several dead
-      // contacts cost one timeout, not one each.
-      final results = await Future.wait(relayQueue.map((address) async {
+    // A direct send can also "succeed" into a stale route the peer will never
+    // see, so while the relay is on every fix is mirrored there rather than
+    // only the ones that threw. The receiver dedupes by nonce.
+    if (targets.isNotEmpty && RelayClient.instance.enabled) {
+      final results = await Future.wait(targets.map((address) async {
         final ok = await RelayClient.instance.publishPayload(address, payload);
         return (address, ok);
       }));
       for (final (address, ok) in results) {
-        if (!ok) continue;
-        DiagnosticsLog.instance.log(
-            'RELAY', 'fix relayed to ${_maskAddress(address)}');
-        delivered++;
-        _sendCount++;
-        _lastSendAt = DateTime.now();
-        _windowHadTraffic = true;
+        if (!ok) {
+          if (!(direct[address] ?? false)) {
+            DiagnosticsLog.instance.log(
+                'RELAY', 'mirror failed for ${_maskAddress(address)}');
+          }
+          continue;
+        }
+        if (!(direct[address] ?? false)) {
+          DiagnosticsLog.instance.log(
+              'RELAY', 'fix relayed to ${_maskAddress(address)}');
+          delivered++;
+          _sendCount++;
+          _lastSendAt = DateTime.now();
+          _windowHadTraffic = true;
+        }
       }
     }
     return delivered;
