@@ -43,9 +43,13 @@ class RelayClient {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_enabledPref) ?? false;
-    _cursorId = prefs.getInt(_cursorPref);
     final code = prefs.getString(_codePref);
     if (code != null && code.isNotEmpty) _applyCode(code);
+    final fid = _familyId;
+    if (fid != null) {
+      _cursorId =
+          prefs.getInt('${_cursorPref}_$fid') ?? prefs.getInt(_cursorPref);
+    }
     if (_enabled && configured) _start();
   }
 
@@ -93,6 +97,8 @@ class RelayClient {
     await prefs.remove(_codePref);
     await prefs.remove(_enabledPref);
     await prefs.remove(_cursorPref);
+    final fid = _familyId;
+    if (fid != null) await prefs.remove('${_cursorPref}_$fid');
   }
 
   Future<void> setEnabled(bool value) async {
@@ -228,10 +234,9 @@ class RelayClient {
         final id = raw['id'];
         final ts = raw['ts'] as String?;
         final ct = raw['ciphertext'] as String?;
+        if (ct != null) await _handleEnvelope(ct, me);
         if (id is num) _cursorId = id.toInt();
         if (ts != null) _cursor = ts;
-        if (ct == null) continue;
-        await _handleEnvelope(ct, me);
       }
       await _persistCursor();
     } catch (e) {
@@ -241,6 +246,8 @@ class RelayClient {
     }
   }
 
+  /// Consumes one envelope. Failures are logged and skipped rather than
+  /// retried, so one undecryptable envelope cannot block everything behind it.
   Future<void> _handleEnvelope(String ct, String me) async {
     try {
       final parts = ct.split(':');
@@ -260,20 +267,8 @@ class RelayClient {
         return;
       }
 
-      // Legacy (2.3.21) unsigned receipt, kept so envelopes already queued on
-      // the relay are not dropped during the upgrade.
-      if (map['from'] == me) return;
-      if (map['type'] == 'receipt') {
-        final from = map['from'] as String?;
-        final to = map['to'];
-        final ref = map['ref'] as String?;
-        if (to is String && to != me) return;
-        if (from != null && ref != null) {
-          VeilidService.instance.markDelivered(from, ref);
-          DiagnosticsLog.instance.log(
-              'RELAY', 'receipt from ${_mask(from)}');
-        }
-      }
+      // Anything else (including the unsigned 2.3.21 receipt envelope) is
+      // ignored: only signed payloads may mark a message delivered.
     } catch (e) {
       DiagnosticsLog.instance.log('RELAY', 'decrypt failed: $e');
     }
@@ -317,13 +312,10 @@ class RelayClient {
 
   Future<void> _persistCursor() async {
     final id = _cursorId;
-    if (id == null) return;
+    final fid = _familyId;
+    if (id == null || fid == null) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_cursorPref, id);
+    await prefs.setInt('${_cursorPref}_$fid', id);
   }
 
-  static String _mask(String address) {
-    final tail = address.split(':').last;
-    return tail.length <= 6 ? tail : '${tail.substring(0, 6)}…';
-  }
 }

@@ -404,7 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? (RelayClient.instance.enabled
                     ? 'Connected · end-to-end encrypted'
                     : 'Configured · disabled')
-                : 'Store-and-forward and delivery receipts'),
+                : 'Store-and-forward for locations and receipts'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const RelaySettingsScreen()),

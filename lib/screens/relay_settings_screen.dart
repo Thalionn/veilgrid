@@ -51,9 +51,9 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            'Optional self-hosted relay for store-and-forward and delivery '
-            'receipts. Locations are encrypted on the device; the relay only '
-            'holds ciphertext.',
+            'Optional self-hosted relay for store-and-forward of locations '
+            'and delivery receipts. Everything is encrypted on the device; '
+            'the relay only holds ciphertext.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 16),
@@ -113,7 +113,7 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
             SwitchListTile(
               title: const Text('Use relay'),
               subtitle: const Text(
-                  'Poll for receipts and send them while the app runs'),
+                  'Relay locations and receipts while the app runs'),
               value: relay.enabled,
               onChanged: _busy
                   ? null
