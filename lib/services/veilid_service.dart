@@ -281,6 +281,13 @@ class VeilidService {
   Timer? _stateTimer;
   bool _stateBusy = false;
 
+  /// Relay mode keeps the core alive while parked because signature
+  /// verification needs Veilid's crypto system; only the sync windows are
+  /// skipped. Without the relay there is nothing to verify, so the core can
+  /// be shut down and the parked cost drops to almost nothing.
+  bool get _relayMode =>
+      RelayClient.instance.enabled && RelayClient.instance.configured;
+
   /// Tears the Veilid core down while parked.
   ///
   /// Detaching stops routing but leaves the Rust runtime alive, which burns
@@ -523,7 +530,7 @@ class VeilidService {
           DiagnosticsLog.instance.log('VEILID', 'DETACH failed: $e');
         }
         if (_parked) {
-          if (!_windowOpen) await _shutdownNode();
+          if (!_windowOpen && !_relayMode) await _shutdownNode();
           _scheduleSync();
           onParkedChanged?.call(true);
         }
@@ -544,6 +551,14 @@ class VeilidService {
 
   Future<void> _openWindow() => _serialize(() async {
         if (!_parked || _foreground) return;
+        // Relay mode: the parked node has nothing to publish over Veilid, and
+        // the relay client is already polling for locations and receipts. Skip
+        // the attach/route-publish/shutdown cycle entirely.
+        if (RelayClient.instance.enabled && RelayClient.instance.configured) {
+          DiagnosticsLog.instance.log('VEILID', 'sync window skipped (relay)');
+          _scheduleSync();
+          return;
+        }
         try {
           if (!_started) {
             await _ensureStarted();
@@ -574,7 +589,7 @@ class VeilidService {
         } catch (e) {
           DiagnosticsLog.instance.log('VEILID', 'sync window detach failed: $e');
         }
-        await _shutdownNode();
+        if (!_relayMode) await _shutdownNode();
         if (_windowHadTraffic) {
           if (_syncCurrent != _syncEvery) {
             DiagnosticsLog.instance.log(
@@ -646,7 +661,7 @@ class VeilidService {
           } catch (e) {
             DiagnosticsLog.instance.log('VEILID', 'DETACH $reason failed: $e');
           }
-          await _shutdownNode();
+          if (!_relayMode) await _shutdownNode();
           _scheduleSync();
         });
       }

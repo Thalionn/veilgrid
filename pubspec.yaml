@@ -1,7 +1,7 @@
 name: grid_frontend
 description: "VeilGrid: private, serverless location sharing over Veilid"
 publish_to: 'none'
-version: 2.3.24+2027
+version: 2.3.25+2028
 environment:
   sdk: '>=3.3.3 <4.0.0'
 

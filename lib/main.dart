@@ -69,6 +69,7 @@ Future<void> _startLocation() async {
     // override alive pins a high-accuracy GPS request. Stop the tracker while
     // parked; motion or a foreground resume starts it again.
     VeilidService.instance.onParkedChanged = (parked) async {
+      RelayClient.instance.setParked(parked);
       if (parked) {
         // Take over the keep-alive before the location service goes away, so
         // the parked sync timers keep running without GNSS.

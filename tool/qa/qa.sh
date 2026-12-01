@@ -101,8 +101,9 @@ t_park() {
     sleep 15; waited=$((waited+15))
     if diag | grep -q 'DETACH parked'; then break; fi
   done
-  # Give the per-minute diagnostics one tick so the parked state line lands.
-  sleep 65
+  # Give the per-minute diagnostics up to two ticks so the parked state line
+  # lands even when the timer phase or a skipped doze tick delays it.
+  sleep 120
   p logcat -d > "$OUT/raw/park.log"
   if grep -q 'DETACH parked' "$OUT/raw/park.log"; then
     ok "node parked (waited ${waited}s)"

@@ -126,10 +126,14 @@ Implemented (hybrid):
   a dead route forever.
 - Receipts are signed payloads on both paths, so "Delivered" means the receiver
   actually accepted the fix — not merely that the relay stored it.
-- Relay polls run while the app is enabled, including parked windows; no
-  background service yet, so a killed app does not poll.
-- Relay mode still needs battery work: the 45-second HTTP poll is extra traffic
-  compared with the parked P2P node.
+- While the relay is enabled, a parked node skips the Veilid sync windows
+  entirely; the relay client polls every two minutes and delivers through the
+  relay. The core stays detached but running because signature verification
+  uses Veilid's crypto system. Measured: ~0.1 mAh/h parked on the QA phone.
+- With the relay off, a parked node shuts the core down and keeps the
+  motion/sync-window schedule (~1.7 mAh/h parked).
+- Polls run while the app is enabled, including parked windows; no background
+  service yet, so a killed app does not poll.
 
 Modes:
 

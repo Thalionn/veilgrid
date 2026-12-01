@@ -31,7 +31,10 @@ class RelayClient {
   bool _enabled = false;
   bool _busy = false;
   bool _memberOk = false;
+  bool _parked = false;
   Timer? _timer;
+  Duration get _pollEvery =>
+      _parked ? const Duration(minutes: 2) : const Duration(seconds: 45);
 
   bool get enabled => _enabled;
   bool get configured =>
@@ -157,8 +160,16 @@ class RelayClient {
 
   void _start() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) => poll());
+    _timer = Timer.periodic(_pollEvery, (_) => poll());
     unawaited(_bootstrap());
+  }
+
+  /// Slows polling while the node is parked: a parked phone has nothing to
+  /// send, and a 45-second poll keeps the radio and CPU busy for little gain.
+  void setParked(bool parked) {
+    if (_parked == parked) return;
+    _parked = parked;
+    if (_enabled && configured) _start();
   }
 
   Future<void> _bootstrap() async {
