@@ -1,6 +1,7 @@
-# VeilGrid Relay — architecture (proposal)
+# VeilGrid Relay — architecture
 
-Status: proposed. Phase 1 (app-side) does not depend on this document.
+Status: MVP implemented (app-side client + Go relay). Relay is experimental and
+off by default. History, web viewer and push are not implemented yet.
 
 ## Goals
 
@@ -17,142 +18,161 @@ Status: proposed. Phase 1 (app-side) does not depend on this document.
 
 ## Threat model
 
-- **Honest-but-curious relay:** sees family id, sender address, timestamps and
-  envelope sizes; never positions, names or message contents.
+- **Honest-but-curious relay:** sees family id, sender address, recipient
+  address, timestamps and envelope sizes; never positions, names or message
+  contents.
 - **Compromised relay:** can drop or withhold envelopes, cannot forge them.
-  Replays are rejected by nonce + timestamp checks.
+  Relayed messages are still signed and verified end to end; replays are
+  rejected by nonce + timestamp checks.
+- **Family member holding the family key:** can decrypt all family traffic and
+  could post envelopes attributed to another member at the relay level. The
+  signed inner payload is what the receiving app trusts, so forging a receipt
+  or a fix still fails signature verification.
 - **Network attacker:** TLS only; no cleartext fallback.
-- **Lost device:** identity key lives in the protected store; a family rekey
-  removes the device going forward.
+- **Lost device:** identity key lives in the protected store; removing a device
+  requires a family rekey (not implemented).
 
 ## Identity and auth
 
-- The Veilid keypair (VLD0) is the root of identity. The stable address is the
-  DHT record key; the public key is derived from it.
-- `POST /v1/challenge {address}` → short-lived nonce.
-- `POST /v1/session {address, nonce, signature}` → access token (15 min) and
-  refresh token. The server pins the public key on first use.
-- No passwords, no email. The same identity works in P2P and relay modes.
+- The Veilid keypair (VLD0) is the identity. The stable address is
+  `VLD0:<record key>:<owner public key>`.
+- **MVP auth is a family bearer token**, generated when the family is created
+  and carried in the invite code. It is a family capability: anyone with the
+  invite can join and post.
+- The server also exposes `/v1/challenge` and `/v1/session` (signed challenge),
+  but the app does not use them: Veilid's `signWithKeyPair` output is not raw
+  Ed25519 over the canonical string, so the server cannot verify it without the
+  Veilid stack. The challenge flow stays as the intended replacement.
+- Membership is still tracked per address: posting requires the address to be
+  registered in `members` (the app joins automatically on start).
 
 ## Family key and invites
 
-- The first member creates a family: random `family_id` (UUID) and a random
-  32-byte `family_key` (AES-256-GCM).
-- Invites carry the relay URL, `family_id`, and `family_key` in the URL
-  **fragment** (`#k=…`), so the key never reaches the relay or its logs.
-- Members receive the key by scanning the invite; the relay is never given it.
-- Leaving/removing a member triggers a family rekey for future envelopes.
+- The first member creates a family: random `family_id` (UUID), a random 32-byte
+  `family_key` (AES-256-GCM), and the family token.
+- The invite code is base64url of `{"u": relay URL, "f": family id, "k": family
+  key, "t": family token}`, shown as one paste-able string in Settings →
+  Network. It is a secret: the key and token must not be logged or published.
+- Members get the key from the invite; the relay is never given it.
+- Leaving/removing a member requires a family rekey (not implemented).
 
 ## Envelope
 
+Outer envelope (stored by the relay):
+
 ```json
 {
-  "v": 1,
   "family": "<uuid>",
-  "sender": "<veilid address>",
+  "from": "<veilid address>",
   "ts": "2026-11-30T17:00:00Z",
-  "nonce": "<base64 12 bytes>",
-  "ciphertext": "<base64 AES-256-GCM>",
-  "sig": "<base64 signature over the canonical envelope>"
+  "nonce": "<base64url, unique per envelope>",
+  "ciphertext": "<iv base64>:<AES-256-GCM ciphertext base64>",
+  "signature": ""
 }
 ```
 
-- AAD binds `v | family | sender | ts | nonce`.
-- Inner plaintext is the existing VeilGrid payload (`location`, `profile`,
-  `sos`, `place`, `ack`, …).
-- Maximum envelope size 16 KB; avatars use the same encryption with a
-  per-family blob key.
-- Server dedupes on `(sender, nonce)` and rejects timestamps outside ±10 min.
+- `ciphertext` decrypts (family key) to the relay wrapper:
+  `{"type":"relay-message","from":…,"to":<recipient>,"payload":{…},"ts":…}`.
+- `payload` is the original signed VeilGrid message (`location`, `receipt`).
+  Receivers verify it exactly as on the P2P path: contact allowlist, ±5 min
+  freshness, replay nonce, signature over the canonical payload.
+- A message addressed to another device is ignored (`to` check).
+- Server dedupes on `(sender, nonce)` and rejects timestamps more than 10
+  minutes in the future. Ciphertext is capped at 32 KB.
+- Fetch uses a monotonic `id` cursor (`since_id`), which cannot skip envelopes
+  that share a timestamp. The client persists the cursor.
 
 ## API (v1)
 
+Implemented:
+
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/challenge` | nonce for a Veilid address |
-| POST | `/v1/session` | verify signature, issue tokens |
-| POST | `/v1/refresh` | rotate access token |
-| POST | `/v1/families` | create family (returns id) |
-| POST | `/v1/families/{id}/join` | register this device in a family |
-| POST | `/v1/envelopes` | store an encrypted envelope |
-| GET | `/v1/envelopes?since=&until=&limit=` | fetch/drain (long-poll ≤ 30 s) |
-| POST | `/v1/presence` | last-seen heartbeat (no coordinates) |
-| GET | `/v1/families/{id}/members` | addresses, roles, last seen |
-| POST | `/v1/push/register` | UnifiedPush endpoint/topic |
-| GET | `/view` | static read-only web viewer |
 | GET | `/healthz` | liveness |
+| POST | `/v1/families` | create family (returns id + token) |
+| POST | `/v1/families/{id}/join` | register this device (token required) |
+| GET | `/v1/families/{id}/members` | addresses, roles, last seen |
+| POST | `/v1/envelopes` | store an encrypted envelope |
+| GET | `/v1/envelopes?family=&since_id=&limit=` | fetch/drain |
+| POST | `/v1/presence` | last-seen heartbeat |
+| POST | `/v1/challenge`, `/v1/session` | signed-challenge auth (unused by app) |
 
-Envelopes are the only place location data exists, and only as ciphertext.
+Planned: `/v1/refresh`, long-poll, `/v1/push/register`, `/view`.
 
 ## Data model
 
-- `families(id, name, created_at)`
+- `families(id, name, token, created_at)`
 - `members(family_id, address, pubkey, role, joined_at, last_seen, push_endpoint)`
-- `envelopes(id, family_id, sender, ts, nonce, ciphertext, expires_at)`
-- `invites(code, family_id, created_at, expires_at)` — optional; the key is the
-  real capability.
+- `envelopes(id, family_id, sender, ts, nonce, ciphertext, sig, created_at)`
+- `auth_nonces(address, nonce, expires_at)` for the challenge flow
 
-Indexes on `(family_id, ts)` and `(family_id, sender)`. Retention default:
-7 days of history, latest position retained until superseded (or 30 days).
+Indexes on `(family_id, ts)` and `(family_id, id)`. Retention default: 7 days
+(`RETENTION_DAYS`), pruned hourly.
 
 ## Push and wake
 
-- One UnifiedPush/ntfy topic per device, registered with the relay.
-- On a new envelope the relay sends an **empty wake ping**; no payload.
-- The client fetches and decrypts.
-- Fallback: WorkManager poll every 5–15 minutes where push is unavailable.
+Not implemented. The client polls every 45 seconds while enabled. Planned:
+UnifiedPush/ntfy wake ping (empty payload) plus a WorkManager fallback.
 
 ## App behavior
 
+Implemented (hybrid):
+
+- Every fix is sent P2P first. If the route fails (offline node, stale route,
+  restart), the same signed payload is posted to the relay, encrypted with the
+  family key. Adapters for receipt messages mirror this.
+- The outbox counts a relayed fix as delivered and clears, instead of retrying
+  a dead route forever.
+- Receipts are signed payloads on both paths, so "Delivered" means the receiver
+  actually accepted the fix — not merely that the relay stored it.
+- Relay polls run while the app is enabled, including parked windows; no
+  background service yet, so a killed app does not poll.
+- Relay mode still needs battery work: the 45-second HTTP poll is extra traffic
+  compared with the parked P2P node.
+
 Modes:
 
-- `relay` — default once stable. Upload via HTTPS; no Veilid node needed in the
-  background. Target: <1 mAh/h parked with GPS off.
-- `p2p` — today’s behavior, no server.
-- `hybrid` — relay for store-and-forward, direct P2P as a fast path.
+- `p2p` — today's behavior, no server (default).
+- `hybrid` — relay for store-and-forward, direct P2P as a fast path (current
+  experimental mode).
+- `relay` — default once stable; no Veilid node needed in the background.
+  Target: <1 mAh/h parked with GPS off.
 
-Background uploader:
-
-- Location foreground service + WorkManager; encrypted envelope outbox with
-  exponential backoff; HTTP 201 is the delivery ack.
-- No dependence on a foreground screen (the OpenFamily failure we observed).
-
-Receipts and history:
-
-- Recipients post an encrypted `ack`; senders show delivered/seen.
-- History is `GET /v1/envelopes` over a time range, decrypted locally, with map
-  playback; nothing is decrypted server-side.
-- The web viewer fetches ciphertext and decrypts in the browser with WebCrypto,
-  using a key pasted by the user (or from the URL fragment).
+Planned: history over `GET /v1/envelopes` decrypted locally with map playback;
+web viewer that fetches ciphertext and decrypts with WebCrypto in the browser.
 
 ## Deployment
 
 - Separate Proxmox VM/CT: Debian 12, 2 vCPU / 2 GB / 16 GB, Docker Compose
-  (Caddy + Go relay + Postgres).
-- **TLS:** a public hostname with Let’s Encrypt (DNS-01) is required for normal
-  phones. The internal CA only works on rooted devices (the OpenFamily test).
+  (Go relay + Postgres).
+- **TLS:** a public hostname with Let's Encrypt (DNS-01) is required for normal
+  phones. The internal CA only works on rooted devices.
 - No plaintext request logs; retention configurable; Postgres backups.
 - The relay has no access to family keys, so a server compromise does not leak
   positions.
 
 ## Privacy summary
 
-Visible to the relay: family id, sender address, timestamps, envelope sizes,
-source IPs. Not visible: positions, names, places, SOS text, avatars, history
-content.
+Visible to the relay: family id, sender and recipient addresses, timestamps,
+envelope sizes, source IPs. Not visible: positions, names, places, SOS text,
+avatars, history content.
 
 ## Rollout
 
-1. **Phase 1 (app-only):** delivery receipts, pending-link UI, battery/last-seen
-   status, place event log, adaptive sync backoff.
-2. **Phase 2:** relay MVP (auth, envelopes, latest position, history), feature
-   flag.
-3. **Phase 3:** web viewer, push, background uploader, battery measurements.
+1. **Phase 1 (app-only):** shipped in 2.3.21 — delivery receipts, pending-link
+   UI, battery/last-seen status, place event log, adaptive sync backoff.
+2. **Phase 2a/2b:** shipped in 2.3.22 — relay MVP with token auth, automatic
+   membership, relayed locations and signed relayed receipts, id cursor.
+3. **Phase 3:** background cadence/push, battery measurements for relay mode,
+   history and web viewer.
 4. **Phase 4:** relay default, P2P fallback, migration and rekey flow.
 
 ## Open questions
 
-- Public hostname/certificate for the family relay.
+- Public hostname/certificate instead of the temporary tunnel.
+- Replace the family token with the signed challenge once Veilid signing is
+  understood (or a server-side Veilid verifier exists).
 - Retention default (7 days proposed).
-- Avatar transport (inline encrypted blob vs separate endpoint).
-- Push host (self-hosted ntfy vs UnifiedPush distributor).
 - Rekey policy when a member leaves.
+- Auth for the outer envelope metadata (currently unauthenticated; the inner
+  payload is signed).

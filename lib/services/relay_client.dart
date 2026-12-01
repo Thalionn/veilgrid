@@ -20,25 +20,30 @@ class RelayClient {
 
   static const _codePref = 'relay_code';
   static const _enabledPref = 'relay_enabled';
+  static const _cursorPref = 'relay_cursor_id';
 
   String? _baseUrl;
   String? _familyId;
   String? _familyKey; // base64 32 bytes
   String? _token;
   String? _cursor;
+  int? _cursorId;
   bool _enabled = false;
   bool _busy = false;
+  bool _memberOk = false;
   Timer? _timer;
-  StreamSubscription<Map<String, dynamic>>? _locSub;
 
   bool get enabled => _enabled;
-  bool get configured => _baseUrl != null && _familyId != null && _familyKey != null;
+  bool get configured =>
+      _baseUrl != null && _familyId != null && _familyKey != null;
+  bool get memberOk => _memberOk;
   String? get familyId => _familyId;
   String? get baseUrl => _baseUrl;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_enabledPref) ?? false;
+    _cursorId = prefs.getInt(_cursorPref);
     final code = prefs.getString(_codePref);
     if (code != null && code.isNotEmpty) _applyCode(code);
     if (_enabled && configured) _start();
@@ -58,8 +63,14 @@ class RelayClient {
     try {
       final padded = code.padRight((code.length + 3) ~/ 4 * 4, '=');
       final map = jsonDecode(utf8.decode(base64Url.decode(padded)));
+      final nextFamily = map['f'] as String?;
+      // A cursor is only meaningful inside the family it was read from.
+      if (_familyId != null && nextFamily != _familyId) {
+        _cursor = null;
+        _cursorId = null;
+      }
       _baseUrl = map['u'] as String?;
-      _familyId = map['f'] as String?;
+      _familyId = nextFamily;
       _familyKey = map['k'] as String?;
       _token = map['t'] as String?;
     } catch (e) {
@@ -71,16 +82,17 @@ class RelayClient {
     _enabled = false;
     _timer?.cancel();
     _timer = null;
-    _locSub?.cancel();
-    _locSub = null;
     _baseUrl = null;
     _familyId = null;
     _familyKey = null;
     _token = null;
     _cursor = null;
+    _cursorId = null;
+    _memberOk = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_codePref);
     await prefs.remove(_enabledPref);
+    await prefs.remove(_cursorPref);
   }
 
   Future<void> setEnabled(bool value) async {
@@ -105,6 +117,7 @@ class RelayClient {
         '/v1/families', {'name': 'VeilGrid Family', 'address': address}, null);
     _familyId = res['id'] as String;
     _token = res['token'] as String;
+    _memberOk = true; // the creator is inserted as the family admin
     final rnd = Random.secure();
     _familyKey = base64Encode(List<int>.generate(32, (_) => rnd.nextInt(256)));
     final prefs = await SharedPreferences.getInstance();
@@ -113,7 +126,8 @@ class RelayClient {
     await prefs.setBool(_enabledPref, true);
     _enabled = true;
     _start();
-    DiagnosticsLog.instance.log('RELAY', 'family created ${_familyId!.substring(0, 8)}…');
+    DiagnosticsLog.instance.log(
+        'RELAY', 'family created ${_familyId!.substring(0, 8)}…');
     return code;
   }
 
@@ -125,6 +139,7 @@ class RelayClient {
     }
     await _post('/v1/families/$_familyId/join',
         {'address': await VeilidService.instance.myAddress()}, _token);
+    _memberOk = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_codePref, encodeCode());
     await prefs.setBool(_enabledPref, true);
@@ -135,21 +150,39 @@ class RelayClient {
   }
 
   void _start() {
-    _locSub ??= VeilidService.instance.locationUpdates.listen((loc) {
-      final from = loc['from'];
-      final nonce = loc['nonce'];
-      if (from is String && nonce is String) {
-        unawaited(sendReceipt(from, nonce));
-      }
-    });
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 60), (_) => poll());
-    unawaited(poll());
+    _timer = Timer.periodic(const Duration(seconds: 45), (_) => poll());
+    unawaited(_bootstrap());
   }
 
+  Future<void> _bootstrap() async {
+    await _ensureMember();
+    await poll();
+  }
+
+  /// Registers this device's address in the family member list.
+  ///
+  /// Posting envelopes requires membership, and membership is what lets the
+  /// relay (and the family) tell one device from another. The call is
+  /// idempotent, so it is safe on every start.
+  Future<void> _ensureMember() async {
+    if (_token == null || _familyId == null) return;
+    try {
+      await _post('/v1/families/$_familyId/join',
+          {'address': await VeilidService.instance.myAddress()}, _token);
+      if (!_memberOk) {
+        _memberOk = true;
+        DiagnosticsLog.instance.log('RELAY', 'member registered');
+      }
+    } catch (e) {
+      _memberOk = false;
+      DiagnosticsLog.instance.log('RELAY', 'member registration failed: $e');
+    }
+  }
 
   Future<Map<String, dynamic>> _post(
-      String path, Map<String, dynamic> body, String? token) async {
+      String path, Map<String, dynamic> body, String? token,
+      {Duration timeout = const Duration(seconds: 20)}) async {
     final res = await http
         .post(Uri.parse('$_baseUrl$path'),
             headers: {
@@ -157,7 +190,7 @@ class RelayClient {
               if (token != null) 'Authorization': 'Bearer $token',
             },
             body: jsonEncode(body))
-        .timeout(const Duration(seconds: 20));
+        .timeout(timeout);
     if (res.statusCode >= 400) {
       throw StateError('relay $path ${res.statusCode}: ${res.body}');
     }
@@ -180,36 +213,27 @@ class RelayClient {
     _busy = true;
     try {
       if (_token == null) return;
+      if (!_memberOk) await _ensureMember();
       final q = StringBuffer('/v1/envelopes?family=$_familyId');
-      if (_cursor != null) q.write('&since=${Uri.encodeQueryComponent(_cursor!)}');
+      if (_cursorId != null) {
+        q.write('&since_id=$_cursorId');
+      } else if (_cursor != null) {
+        q.write('&since=${Uri.encodeQueryComponent(_cursor!)}');
+      }
       final res = await _get(q.toString());
       final envs = (res['envelopes'] as List?) ?? const [];
       final me = await VeilidService.instance.myAddress();
       for (final raw in envs) {
         if (raw is! Map<String, dynamic>) continue;
+        final id = raw['id'];
         final ts = raw['ts'] as String?;
         final ct = raw['ciphertext'] as String?;
+        if (id is num) _cursorId = id.toInt();
+        if (ts != null) _cursor = ts;
         if (ct == null) continue;
-        _cursor = ts;
-        try {
-          final parts = ct.split(':');
-          if (parts.length != 2) continue;
-          final inner = decryptTextAead(parts[1], _familyKey!, parts[0]);
-          final map = jsonDecode(inner) as Map<String, dynamic>;
-          if (map['from'] == me) continue; // our own envelope
-          if (map['type'] == 'receipt') {
-            final from = map['from'] as String?;
-            final ref = map['ref'] as String?;
-            if (from != null && ref != null) {
-              VeilidService.instance.markDelivered(from, ref);
-              DiagnosticsLog.instance.log(
-                  'RELAY', 'receipt from ${from.split(':').last.substring(0, 6)}…');
-            }
-          }
-        } catch (e) {
-          DiagnosticsLog.instance.log('RELAY', 'decrypt failed: $e');
-        }
+        await _handleEnvelope(ct, me);
       }
+      await _persistCursor();
     } catch (e) {
       DiagnosticsLog.instance.log('RELAY', 'poll failed: $e');
     } finally {
@@ -217,23 +241,62 @@ class RelayClient {
     }
   }
 
-  /// Send a receipt for a location we accepted, E2E encrypted.
-  Future<void> sendReceipt(String to, String ref) async {
-    if (!_enabled || !configured || ref.isEmpty) return;
+  Future<void> _handleEnvelope(String ct, String me) async {
     try {
-      if (_token == null) return;
+      final parts = ct.split(':');
+      if (parts.length != 2) return;
+      final inner = decryptTextAead(parts[1], _familyKey!, parts[0]);
+      final map = jsonDecode(inner) as Map<String, dynamic>;
+
+      // v2 envelopes wrap the original signed message, addressed to one
+      // device. The signed payload is verified by VeilidService.
+      if (map['type'] == 'relay-message') {
+        final to = map['to'];
+        if (to is String && to != me) return;
+        final payload = map['payload'];
+        if (payload is! Map<String, dynamic>) return;
+        if (payload['from'] == me) return; // our own message
+        await VeilidService.instance.acceptRelayedPayload(payload);
+        return;
+      }
+
+      // Legacy (2.3.21) unsigned receipt, kept so envelopes already queued on
+      // the relay are not dropped during the upgrade.
+      if (map['from'] == me) return;
+      if (map['type'] == 'receipt') {
+        final from = map['from'] as String?;
+        final to = map['to'];
+        final ref = map['ref'] as String?;
+        if (to is String && to != me) return;
+        if (from != null && ref != null) {
+          VeilidService.instance.markDelivered(from, ref);
+          DiagnosticsLog.instance.log(
+              'RELAY', 'receipt from ${_mask(from)}');
+        }
+      }
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'decrypt failed: $e');
+    }
+  }
+
+  /// Publishes one already-signed message to [to] through the relay.
+  ///
+  /// [payloadJson] is kept verbatim so the receiver can run the same
+  /// signature, freshness and replay checks as on the direct path.
+  Future<bool> publishPayload(String to, String payloadJson) async {
+    if (!_enabled || !configured || _token == null) return false;
+    try {
       final from = await VeilidService.instance.myAddress();
       final ts = DateTime.now().toUtc().toIso8601String();
       final nonce = base64UrlEncode(
-          List<int>.generate(16, (_) => Random.secure().nextInt(256)))
+              List<int>.generate(16, (_) => Random.secure().nextInt(256)))
           .replaceAll('=', '');
       final inner = jsonEncode({
-        'type': 'receipt',
+        'type': 'relay-message',
         'from': from,
         'to': to,
-        'ref': ref,
+        'payload': jsonDecode(payloadJson),
         'ts': ts,
-        'nonce': nonce,
       });
       final iv = encrypt.IV.fromSecureRandom(12);
       final ct = '${iv.base64}:${encryptTextAead(inner, _familyKey!, iv)}';
@@ -244,10 +307,23 @@ class RelayClient {
         'nonce': nonce,
         'ciphertext': ct,
         'signature': '',
-      }, _token);
-      DiagnosticsLog.instance.log('RELAY', 'receipt sent');
+      }, _token, timeout: const Duration(seconds: 10));
+      return true;
     } catch (e) {
-      DiagnosticsLog.instance.log('RELAY', 'receipt send failed: $e');
+      DiagnosticsLog.instance.log('RELAY', 'publish failed: $e');
+      return false;
     }
+  }
+
+  Future<void> _persistCursor() async {
+    final id = _cursorId;
+    if (id == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_cursorPref, id);
+  }
+
+  static String _mask(String address) {
+    final tail = address.split(':').last;
+    return tail.length <= 6 ? tail : '${tail.substring(0, 6)}…';
   }
 }

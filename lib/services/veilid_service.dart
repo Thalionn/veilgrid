@@ -12,6 +12,7 @@ import 'package:grid_frontend/models/place.dart';
 import 'package:grid_frontend/utilities/lat_lng_validation.dart';
 import 'avatar_store.dart';
 import 'diagnostics_log.dart';
+import 'relay_client.dart';
 import 'sharing_state_notifier.dart';
 
 /// Veilid integration for the P2P app.
@@ -737,6 +738,30 @@ class VeilidService {
       _reject('malformed payload');
       return;
     }
+    await _handlePayload(payload,
+        routeId: update.routeId, sender: update.sender?.toString());
+  }
+
+  /// Accepts a message that arrived through the relay, already decrypted.
+  ///
+  /// Relay delivery is store-and-forward, not a trust shortcut: the payload
+  /// goes through the same allowlist, freshness, replay and signature checks
+  /// as a peer-to-peer message.
+  Future<void> acceptRelayedPayload(Map<String, dynamic> payload) {
+    _windowHadTraffic = true;
+    _inbox = _inbox.then((_) => _handlePayload(payload)).catchError(
+      (Object e) {
+        debugPrint('[Veilid] relayed message error: $e');
+      },
+    );
+    return _inbox;
+  }
+
+  Future<void> _handlePayload(
+    Map<String, dynamic> payload, {
+    String? routeId,
+    String? sender,
+  }) async {
     if (payload['type'] == 'profile') {
       await _handleProfile(payload);
       return;
@@ -856,8 +881,8 @@ class VeilidService {
       'lng': lng,
       'accuracy': accuracy,
       'from': from,
-      'routeId': update.routeId,
-      'sender': update.sender?.toString(),
+      'routeId': routeId,
+      'sender': sender,
       'nonce': nonce,
       'ts': now,
       if (battery != null) 'battery': battery,
@@ -1815,8 +1840,6 @@ class VeilidService {
     DiagnosticsLog.instance.log(
         'RECEIPT', 'sending to ${_maskAddress(to)} (ref ${ref.length})');
     if (ref.isEmpty) return;
-    final context = _routingContext;
-    if (context == null) return;
     try {
       final from = await myAddress();
       final ts = DateTime.now().toUtc().toIso8601String();
@@ -1838,27 +1861,37 @@ class VeilidService {
         'ref': ref,
         'sig': signature,
       });
-      try {
-        final routeId = await _routeFor(to);
-        await context.appMessage(
-          TargetRouteId(routeId: routeId),
-          Uint8List.fromList(utf8.encode(payload)),
-        );
-        DiagnosticsLog.instance.log(
-            'RECEIPT', 'sent to ${_maskAddress(to)}');
-      } catch (first) {
-        DiagnosticsLog.instance.log(
-            'RECEIPT', 'first attempt failed: $first');
-        _contactRoutes.remove(to);
-        _contactRouteResolvedAt.remove(to);
-        final routeId = await _routeFor(to);
-        await context.appMessage(
-          TargetRouteId(routeId: routeId),
-          Uint8List.fromList(utf8.encode(payload)),
-        );
-        DiagnosticsLog.instance.log(
-            'RECEIPT', 'sent to ${_maskAddress(to)} (retry)');
+      final context = _routingContext;
+      if (context != null) {
+        try {
+          final routeId = await _routeFor(to);
+          await context.appMessage(
+            TargetRouteId(routeId: routeId),
+            Uint8List.fromList(utf8.encode(payload)),
+          );
+          DiagnosticsLog.instance.log(
+              'RECEIPT', 'sent to ${_maskAddress(to)}');
+        } catch (first) {
+          DiagnosticsLog.instance.log(
+              'RECEIPT', 'first attempt failed: $first');
+          _contactRoutes.remove(to);
+          _contactRouteResolvedAt.remove(to);
+          try {
+            final routeId = await _routeFor(to);
+            await context.appMessage(
+              TargetRouteId(routeId: routeId),
+              Uint8List.fromList(utf8.encode(payload)),
+            );
+            DiagnosticsLog.instance.log(
+                'RECEIPT', 'sent to ${_maskAddress(to)} (retry)');
+          } catch (second) {
+            debugPrint('[Veilid] receipt send failed: $second');
+          }
+        }
       }
+      // The relay copy is the same signed payload, so it verifies the same
+      // way. It is also the only path that works while the node is parked.
+      unawaited(RelayClient.instance.publishPayload(to, payload));
     } catch (e) {
       debugPrint('[Veilid] receipt send failed: $e');
     }
@@ -2206,8 +2239,10 @@ class VeilidService {
     });
     final bytes = Uint8List.fromList(utf8.encode(payload));
     var delivered = 0;
+    final relayQueue = <String>[];
     for (final address in addresses) {
       if (_pausedAddresses.contains(address)) continue;
+      var sent = false;
       try {
         var routeId = await _routeFor(address);
         var ok = await _sendAppMessage(routeId, bytes);
@@ -2219,17 +2254,39 @@ class VeilidService {
           routeId = await _routeFor(address);
           ok = await _sendAppMessage(routeId, bytes);
         }
-        if (ok) {
-          delivered++;
-          _sendCount++;
-          _lastSendAt = DateTime.now();
-          _windowHadTraffic = true;
-        }
+        sent = ok;
       } catch (e) {
         // Clear the cache so the next send re-resolves a possibly-dead route.
         _contactRoutes.remove(address);
         _contactRouteResolvedAt.remove(address);
         debugPrint('[Veilid] sendLocation failed for ${_maskAddress(address)}: $e');
+      }
+      if (sent) {
+        delivered++;
+        _sendCount++;
+        _lastSendAt = DateTime.now();
+        _windowHadTraffic = true;
+      } else {
+        relayQueue.add(address);
+      }
+    }
+    if (relayQueue.isNotEmpty) {
+      // Direct route unavailable: park the encrypted fix on the relay so it
+      // is delivered on the contact's next poll instead of waiting for a
+      // route that may never come back. Publish in parallel so several dead
+      // contacts cost one timeout, not one each.
+      final results = await Future.wait(relayQueue.map((address) async {
+        final ok = await RelayClient.instance.publishPayload(address, payload);
+        return (address, ok);
+      }));
+      for (final (address, ok) in results) {
+        if (!ok) continue;
+        DiagnosticsLog.instance.log(
+            'RELAY', 'fix relayed to ${_maskAddress(address)}');
+        delivered++;
+        _sendCount++;
+        _lastSendAt = DateTime.now();
+        _windowHadTraffic = true;
       }
     }
     return delivered;
