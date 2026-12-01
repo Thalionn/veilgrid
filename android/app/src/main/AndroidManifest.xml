@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- In-app updates: hand a downloaded APK to the system package installer
@@ -61,6 +63,16 @@
             android:exported="false"
             android:foregroundServiceType="location"
             android:permission="android.permission.FOREGROUND_SERVICE"/>
+
+        <!-- Keeps the process alive while parked, without requesting location. -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps VeilGrid's parked sync schedule and motion wake alive without GPS" />
+        </service>
 
         <!-- Add this for URL launcher -->
         <activity

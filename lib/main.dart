@@ -7,6 +7,7 @@ import 'package:grid_frontend/styles/tokens.dart';
 import 'package:grid_frontend/styles/grid_colors.dart';
 import 'package:grid_frontend/services/theme_controller.dart';
 import 'package:grid_frontend/services/units_controller.dart';
+import 'package:grid_frontend/services/background_keepalive.dart';
 import 'package:grid_frontend/services/location_manager.dart';
 import 'package:grid_frontend/services/location/location_dispatch.dart';
 import 'package:grid_frontend/services/sharing_state_notifier.dart';
@@ -64,9 +65,30 @@ Future<void> _startLocation() async {
     // Start the home geofence once tracking is up (auto-pause at home).
     await HomeGeofenceService.instance.start();
 
+    // A parked node has nothing to send, and keeping the plugin's foreground
+    // override alive pins a high-accuracy GPS request. Stop the tracker while
+    // parked; motion or a foreground resume starts it again.
+    VeilidService.instance.onParkedChanged = (parked) async {
+      if (parked) {
+        // Take over the keep-alive before the location service goes away, so
+        // the parked sync timers keep running without GNSS.
+        final kept = await BackgroundKeepAlive.start();
+        if (kept) {
+          await LocationManager.instance.stopTracking();
+        } else {
+          DiagnosticsLog.instance.log(
+              'LOC', 'keep-alive refused; tracking left on while parked');
+        }
+      } else {
+        await LocationManager.instance.startTracking();
+        await BackgroundKeepAlive.stop();
+      }
+    };
+
     // A hardware motion trigger wakes a parked node and re-checks the home
     // radius, so leaving home resumes sharing even on the passive tier.
     MotionWakeService.instance.onMotion = () {
+      unawaited(LocationManager.instance.startTracking());
       HomeGeofenceService.instance.onActivity('significant_motion');
     };
     await MotionWakeService.instance.start();

@@ -360,6 +360,12 @@ class VeilidService {
 
   bool _foreground = true;
   bool _parked = false;
+
+  /// Called when the node parks (true) or wakes (false). The app uses this to
+  /// stop the location service while parked: the plugin's foreground override
+  /// keeps a high-accuracy GPS request alive, and nothing needs a fix while
+  /// the node is detached and still.
+  void Function(bool parked)? onParkedChanged;
   bool _windowOpen = false;
   bool _moving = false;
   DateTime _lastMovementAt = DateTime.now();
@@ -475,7 +481,10 @@ class VeilidService {
           _parked = false;
           DiagnosticsLog.instance.log('VEILID', 'DETACH failed: $e');
         }
-        if (_parked) _scheduleSync();
+        if (_parked) {
+          _scheduleSync();
+          onParkedChanged?.call(true);
+        }
       });
 
   void _scheduleSync() {
@@ -545,6 +554,7 @@ class VeilidService {
           _parked = false;
           _windowOpen = false;
           DiagnosticsLog.instance.log('VEILID', 'ATTACH $reason');
+          onParkedChanged?.call(false);
           _scheduleLinkFlush();
           _scheduleFixFlush();
         } catch (e) {

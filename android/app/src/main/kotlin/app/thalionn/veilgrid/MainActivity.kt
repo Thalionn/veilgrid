@@ -27,6 +27,9 @@ class MainActivity : FlutterActivity() {
     // In-app updates distributed through GitHub Releases.
     private val updaterChannel = "app.thalionn.veilgrid/updater"
 
+    // Lightweight foreground service used while the node is parked.
+    private val keepAliveChannel = "app.thalionn.veilgrid/keepalive"
+
     // Hardware significant-motion wake (one-shot trigger sensor).
     private val motionChannel = "app.thalionn.veilgrid/motion"
     private var motionChannelRef: MethodChannel? = null
@@ -69,6 +72,20 @@ class MainActivity : FlutterActivity() {
                 // the location foreground service (GH #302); moveTaskToBack
                 // keeps the service alive, matching Home-button behaviour.
                 "moveTaskToBack" -> result.success(moveTaskToBack(true))
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            keepAliveChannel,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> result.success(KeepAliveService.start(this))
+                "stop" -> {
+                    KeepAliveService.stop(this)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
