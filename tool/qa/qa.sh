@@ -109,7 +109,7 @@ t_park() {
   else
     bad "node did not park within ${PARK_WAIT}s"
   fi
-  grep -q 'state=detached (parked)' "$OUT/raw/park.log" \
+  grep -qE 'state=(detached|off) \(parked\)' "$OUT/raw/park.log" \
     && ok "parked diagnostics line present" \
     || bad "no parked diagnostics line"
 }

@@ -27,6 +27,9 @@ class VeilidService {
   static final VeilidService instance = VeilidService._();
 
   bool _started = false;
+  bool _coreInitialized = false;
+  StreamSubscription<VeilidUpdate>? _updateSub;
+  String? _myAddressCache;
 
   /// Secret embedded in the current two-way invite link. A link-back request
   /// is accepted only while it matches.
@@ -215,7 +218,10 @@ class VeilidService {
         ),
       ),
     );
-    Veilid.instance.initializeVeilidCore(platformConfig.toJson());
+    if (!_coreInitialized) {
+      Veilid.instance.initializeVeilidCore(platformConfig.toJson());
+      _coreInitialized = true;
+    }
 
     final config = await getDefaultVeilidConfig(
       isWeb: kIsWeb,
@@ -243,8 +249,9 @@ class VeilidService {
     }
 
     _routingContext = await Veilid.instance.routingContext();
-    // Keep the update stream subscribed for the process lifetime.
-    updates.listen(_handleUpdate);
+    // The subscription is re-created after every parked shutdown.
+    await _updateSub?.cancel();
+    _updateSub = updates.listen(_handleUpdate);
     await Veilid.instance.attach();
 
     _started = true;
@@ -274,11 +281,45 @@ class VeilidService {
   Timer? _stateTimer;
   bool _stateBusy = false;
 
+  /// Tears the Veilid core down while parked.
+  ///
+  /// Detaching stops routing but leaves the Rust runtime alive, which burns
+  /// ~18% of a core even with no traffic. A parked node has nothing to do
+  /// between sync windows, so it is cheaper to shut the core down and pay a
+  /// short re-init when the next window opens or the user starts moving.
+  Future<void> _shutdownNode() async {
+    if (!_started) return;
+    _started = false;
+    _routingContext = null;
+    _myRouteId = null;
+    _myRecordKey = null;
+    _keyPair = null;
+    _keyPairFuture = null;
+    _recordKeyFuture = null;
+    _contactRoutes.clear();
+    _contactRouteResolvedAt.clear();
+    _keyLookupAttemptedAt.clear();
+    try {
+      await Veilid.instance.shutdownVeilidCore();
+    } catch (e) {
+      debugPrint('[Veilid] core shutdown failed: $e');
+    }
+    try {
+      await _updateSub?.cancel();
+    } catch (_) {}
+    _updateSub = null;
+    DiagnosticsLog.instance.log('VEILID', 'core shutdown (parked)');
+  }
+
   static String _age(DateTime? t) =>
       t == null ? 'never' : '${DateTime.now().difference(t).inSeconds}s';
 
   Future<void> _logVeilidState() async {
     if (_stateBusy) return;
+    if (!_started) {
+      DiagnosticsLog.instance.log('VEILID', 'state=off (parked)');
+      return;
+    }
     _stateBusy = true;
     try {
       final share = SharingStateNotifier.instance;
@@ -482,6 +523,7 @@ class VeilidService {
           DiagnosticsLog.instance.log('VEILID', 'DETACH failed: $e');
         }
         if (_parked) {
+          if (!_windowOpen) await _shutdownNode();
           _scheduleSync();
           onParkedChanged?.call(true);
         }
@@ -503,7 +545,11 @@ class VeilidService {
   Future<void> _openWindow() => _serialize(() async {
         if (!_parked || _foreground) return;
         try {
-          await Veilid.instance.attach();
+          if (!_started) {
+            await _ensureStarted();
+          } else {
+            await Veilid.instance.attach();
+          }
           await publishMyRoute();
           _windowOpen = true;
           _windowHadTraffic = _pendingFix != null || _pendingLinkInviter != null;
@@ -528,6 +574,7 @@ class VeilidService {
         } catch (e) {
           DiagnosticsLog.instance.log('VEILID', 'sync window detach failed: $e');
         }
+        await _shutdownNode();
         if (_windowHadTraffic) {
           if (_syncCurrent != _syncEvery) {
             DiagnosticsLog.instance.log(
@@ -545,14 +592,18 @@ class VeilidService {
       });
 
   Future<void> _resume(String reason) => _serialize(() async {
-        if (!_started || !_parked) return;
-        _cancelTimers();
-        _resetSyncBackoff();
+        if (!_parked) return;
         try {
-          await Veilid.instance.attach();
+          if (!_started) {
+            await _ensureStarted();
+          } else {
+            await Veilid.instance.attach();
+          }
           await publishMyRoute();
           _parked = false;
           _windowOpen = false;
+          _cancelTimers();
+          _resetSyncBackoff();
           DiagnosticsLog.instance.log('VEILID', 'ATTACH $reason');
           onParkedChanged?.call(false);
           _scheduleLinkFlush();
@@ -1190,8 +1241,12 @@ class VeilidService {
   /// Returns my stable address: the DHT record key I publish my current route
   /// to. Created once and persisted, so it survives restarts.
   Future<String> myAddress() async {
+    final cached = _myAddressCache;
+    if (cached != null) return cached;
     await _ensureStarted();
-    return (await _myRecordKeyOrCreate()).toString();
+    final key = await _myRecordKeyOrCreate();
+    _myAddressCache = key.toString();
+    return _myAddressCache!;
   }
 
   Future<RecordKey> _myRecordKeyOrCreate() {
