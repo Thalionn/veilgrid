@@ -39,7 +39,10 @@ class HomeGeofenceService {
   StreamSubscription<libre.ActivityEvent>? _activitySub;
   Timer? _probeTimer;
   DateTime _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
-  static const Duration _probeEvery = Duration(minutes: 5);
+  // Significant-motion events catch leaving home; the timer is only a
+  // fallback. A longer period keeps the network location provider from waking
+  // the radio every five minutes while the node is parked.
+  static const Duration _probeEvery = Duration(minutes: 15);
   bool _started = false;
 
   double? _homeLat;

@@ -140,6 +140,23 @@ class RelayClient {
     return code;
   }
 
+  /// Rotates the family token, invalidating every existing invite code.
+  ///
+  /// Other devices keep the old token and lose relay access until they are
+  /// given the new code. Returns the new code to share.
+  Future<String> rotate() async {
+    if (!configured || _token == null) {
+      throw StateError('No relay configured');
+    }
+    final res = await _post('/v1/families/$_familyId/rotate', const {}, _token);
+    _token = res['token'] as String;
+    final prefs = await SharedPreferences.getInstance();
+    final code = encodeCode();
+    await prefs.setString(_codePref, code);
+    DiagnosticsLog.instance.log('RELAY', 'family token rotated');
+    return code;
+  }
+
   /// Join a family from an invite code (base URL is in the code).
   Future<void> join(String code) async {
     _applyCode(code.trim());

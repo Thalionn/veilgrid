@@ -56,6 +56,15 @@ class VeilidService {
   // Anti-replay / anti-flood: recently seen message nonces (insertion order)
   // and the time we last accepted anything from each sender.
   final Set<String> _seenNonces = <String>{};
+  // Relayed messages need a ledger that survives restarts: the in-memory set
+  // would otherwise accept a captured envelope replayed within the freshness
+  // window after a process restart.
+  final Map<String, int> _relayNonces = <String, int>{};
+  bool _relayNoncesLoaded = false;
+  Timer? _relayNoncesPersist;
+  static const String _relayNoncesPrefKey = 'relay_nonces_v1';
+  static const int _relayNonceMax = 5000;
+  static const int _relayNonceTtlMs = 7 * 24 * 60 * 60 * 1000;
   final Map<String, DateTime> _lastAcceptedAt = {};
   int _rejectedMessages = 0;
   DateTime _lastRejectLog = DateTime.fromMillisecondsSinceEpoch(0);
@@ -807,6 +816,55 @@ class VeilidService {
   /// alerts) assumes the data passing this point was authenticated, so an
   /// unauthenticated peer can no longer move markers, poison a trail, or
   /// trigger fake alerts.
+  Future<void> _loadRelayNonces() async {
+    if (_relayNoncesLoaded) return;
+    _relayNoncesLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_relayNoncesPrefKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw);
+      if (map is Map) {
+        final cutoff = DateTime.now().millisecondsSinceEpoch - _relayNonceTtlMs;
+        map.forEach((k, v) {
+          if (k is String && v is int && v >= cutoff) _relayNonces[k] = v;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _nonceSeen(String nonce, {bool relayed = false}) async {
+    if (_seenNonces.contains(nonce)) return true;
+    if (!relayed) return false;
+    await _loadRelayNonces();
+    return _relayNonces.containsKey(nonce);
+  }
+
+  void _rememberNonce(String nonce, {bool relayed = false}) {
+    _seenNonces.add(nonce);
+    if (_seenNonces.length > 512) _seenNonces.remove(_seenNonces.first);
+    if (!relayed) return;
+    _relayNonces[nonce] = DateTime.now().millisecondsSinceEpoch;
+    if (_relayNonces.length > _relayNonceMax) {
+      final cutoff = DateTime.now().millisecondsSinceEpoch - _relayNonceTtlMs;
+      _relayNonces.removeWhere((_, ts) => ts < cutoff);
+      while (_relayNonces.length > _relayNonceMax) {
+        _relayNonces.remove(_relayNonces.keys.first);
+      }
+    }
+    _relayNoncesPersist ??= Timer(const Duration(seconds: 3), () {
+      _relayNoncesPersist = null;
+      unawaited(_persistRelayNonces());
+    });
+  }
+
+  Future<void> _persistRelayNonces() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_relayNoncesPrefKey, jsonEncode(_relayNonces));
+    } catch (_) {}
+  }
+
   Future<void> _handleAppMessage(VeilidAppMessage update) async {
     _windowHadTraffic = true;
     final Map<String, dynamic> payload;
@@ -832,7 +890,9 @@ class VeilidService {
   /// as a peer-to-peer message.
   Future<void> acceptRelayedPayload(Map<String, dynamic> payload) {
     _windowHadTraffic = true;
-    _inbox = _inbox.then((_) => _handlePayload(payload)).catchError(
+    _inbox = _inbox
+        .then((_) => _handlePayload(payload, relayed: true))
+        .catchError(
       (Object e) {
         debugPrint('[Veilid] relayed message error: $e');
       },
@@ -844,6 +904,7 @@ class VeilidService {
     Map<String, dynamic> payload, {
     String? routeId,
     String? sender,
+    bool relayed = false,
   }) async {
     if (payload['type'] == 'profile') {
       await _handleProfile(payload);
@@ -854,7 +915,7 @@ class VeilidService {
       return;
     }
     if (payload['type'] == 'receipt') {
-      await _handleReceipt(payload);
+      await _handleReceipt(payload, relayed: relayed);
       return;
     }
     if (payload['type'] != 'location') return;
@@ -913,7 +974,7 @@ class VeilidService {
     // Freshness above bounds how long a captured message stays usable, so a
     // nonce cache is enough replay protection — and unlike a timestamp
     // watermark it survives a sender's clock adjustment.
-    if (_seenNonces.contains(nonce)) {
+    if (await _nonceSeen(nonce, relayed: relayed)) {
       _reject('replayed message');
       return;
     }
@@ -942,8 +1003,7 @@ class VeilidService {
       return;
     }
 
-    _seenNonces.add(nonce);
-    if (_seenNonces.length > 512) _seenNonces.remove(_seenNonces.first);
+    _rememberNonce(nonce, relayed: relayed);
     _lastAcceptedAt[from] = now;
 
     // First fix from this contact starts their state clock.
@@ -1860,7 +1920,8 @@ class VeilidService {
 
   /// A contact confirms it verified one of our messages. This is the closest
   /// thing to a read receipt the protocol can offer without a server.
-  Future<void> _handleReceipt(Map<String, dynamic> payload) async {
+  Future<void> _handleReceipt(Map<String, dynamic> payload,
+      {bool relayed = false}) async {
     DiagnosticsLog.instance.log('RECEIPT', 'received');
     try {
       if (payload['v'] != 1) {
@@ -1890,7 +1951,7 @@ class VeilidService {
         DiagnosticsLog.instance.log('RECEIPT', 'rejected: stale timestamp');
         return;
       }
-      if (_seenNonces.contains(nonce)) {
+      if (await _nonceSeen(nonce, relayed: relayed)) {
         DiagnosticsLog.instance.log('RECEIPT', 'rejected: replay');
         return;
       }
@@ -1912,8 +1973,7 @@ class VeilidService {
         DiagnosticsLog.instance.log('RECEIPT', 'rejected: bad signature');
         return;
       }
-      _seenNonces.add(nonce);
-      if (_seenNonces.length > 512) _seenNonces.remove(_seenNonces.first);
+      _rememberNonce(nonce, relayed: relayed);
       markDelivered(from, ref);
       _windowHadTraffic = true;
       DiagnosticsLog.instance.log(

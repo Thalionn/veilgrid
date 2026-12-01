@@ -26,6 +26,34 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
     super.dispose();
   }
 
+  Future<void> _rotateCode(RelayClient relay) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Create a new invite code?'),
+        content: const Text(
+            'The current code stops working. Every other device must enter '
+            'the new code to keep using the relay.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Create new code')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await _run(() async {
+      await relay.rotate();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('New invite code ready — share it with your devices')));
+      }
+    });
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
     try {
@@ -122,6 +150,16 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
             const SizedBox(height: 8),
             Text('Invite code (share to add another device)',
                 style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 4),
+            Text(
+              'This code contains the family key and the relay access token. '
+              'Anyone who has it can read the family\'s encrypted updates and '
+              'add a device. Keep it private.',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: c.danger),
+            ),
             const SizedBox(height: 6),
             SelectableText(
               relay.encodeCode(),
@@ -141,6 +179,12 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
                       const SnackBar(content: Text('Invite code copied')));
                 }
               },
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.autorenew_rounded, size: 18),
+              label: const Text('New invite code'),
+              onPressed: _busy ? null : () => _rotateCode(relay),
             ),
             const SizedBox(height: 24),
             TextButton.icon(

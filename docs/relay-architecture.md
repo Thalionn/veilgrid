@@ -38,7 +38,8 @@ off by default. History, web viewer and push are not implemented yet.
   `VLD0:<record key>:<owner public key>`.
 - **MVP auth is a family bearer token**, generated when the family is created
   and carried in the invite code. It is a family capability: anyone with the
-  invite can join and post.
+  invite can join and post. The server stores only a SHA-256 hash of the token;
+  `POST /v1/families/{id}/rotate` replaces it, invalidating every old invite.
 - The server also exposes `/v1/challenge` and `/v1/session` (signed challenge),
   but the app does not use them: Veilid's `signWithKeyPair` output is not raw
   Ed25519 over the canonical string, so the server cannot verify it without the
@@ -77,6 +78,8 @@ Outer envelope (stored by the relay):
   Receivers verify it exactly as on the P2P path: contact allowlist, ±5 min
   freshness, replay nonce, signature over the canonical payload.
 - A message addressed to another device is ignored (`to` check).
+- Accepted relayed nonces are kept in a persisted 7-day ledger so a captured
+  envelope cannot be replayed after an app restart.
 - Server dedupes on `(sender, nonce)` and rejects timestamps more than 10
   minutes in the future. Ciphertext is capped at 32 KB.
 - Fetch uses a monotonic `id` cursor (`since_id`), which cannot skip envelopes
@@ -152,6 +155,9 @@ web viewer that fetches ciphertext and decrypts with WebCrypto in the browser.
   (Go relay + Postgres).
 - **TLS:** a public hostname with Let's Encrypt (DNS-01) is required for normal
   phones. The internal CA only works on rooted devices.
+- The container publishes only `127.0.0.1:8080`; the tunnel is the public path.
+- Rate limits: family creation per IP, and per-family limits on joins,
+  envelope posts/fetches, members and presence.
 - No plaintext request logs; retention configurable; Postgres backups.
 - The relay has no access to family keys, so a server compromise does not leak
   positions.
