@@ -1649,6 +1649,7 @@ class VeilidService {
         'accuracy': loc['accuracy'],
         'battery': loc['battery'],
         'charging': loc['charging'],
+        'sentTs': loc['sentTs'],
         'ts': ts is DateTime ? ts.toUtc().toIso8601String() : null,
       };
     }
@@ -1679,6 +1680,7 @@ class VeilidService {
           'charging': v['charging'],
           'from': e.key,
           'ts': ts,
+          'sentTs': v['sentTs'],
           'restored': true,
         };
         restored++;

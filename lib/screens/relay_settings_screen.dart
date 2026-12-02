@@ -72,6 +72,8 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
       return;
     }
     final me = await VeilidService.instance.myAddress();
+    final self = members.where((m) => m['address'] == me).toList();
+    final isAdmin = self.isNotEmpty && self.first['role'] == 'admin';
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -88,7 +90,7 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
                   title: Text(_shortAddress(m['address'] as String? ?? '')),
                   subtitle: Text(
                       '${m['role'] ?? 'member'}${m['revoked'] == true ? ' · removed' : ''}'),
-                  trailing: m['address'] == me
+                  trailing: !isAdmin || m['address'] == me
                       ? null
                       : m['revoked'] == true
                           ? TextButton(

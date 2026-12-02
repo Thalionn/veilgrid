@@ -48,6 +48,7 @@ class RelayClient {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_enabledPref) ?? false;
+    _deviceToken = prefs.getString(_deviceTokenPref);
     final code = prefs.getString(_codePref);
     if (code != null && code.isNotEmpty) _applyCode(code);
     final fid = _familyId;
@@ -198,7 +199,9 @@ class RelayClient {
   }
 
   Future<void> _bootstrap() async {
-    await _ensureMember();
+    // A stored device token survives restarts; re-join only when there is
+    // none (first run, migration) or after a 401 clears it.
+    if (_deviceToken == null) await _ensureMember();
     await poll();
   }
 
