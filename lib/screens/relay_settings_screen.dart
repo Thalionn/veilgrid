@@ -138,6 +138,7 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
     try {
       await relay.revoke(address);
       if (!mounted) return;
+      setState(() {});
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Device removed — new invite code ready')));
@@ -153,6 +154,7 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
     try {
       await relay.unrevoke(address);
       if (!mounted) return;
+      setState(() {});
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Device allowed — it can join with the current code')));
