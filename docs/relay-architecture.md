@@ -36,10 +36,15 @@ off by default. History, web viewer and push are not implemented yet.
 
 - The Veilid keypair (VLD0) is the identity. The stable address is
   `VLD0:<record key>:<owner public key>`.
-- **MVP auth is a family bearer token**, generated when the family is created
-  and carried in the invite code. It is a family capability: anyone with the
-  invite can join and post. The server stores only a SHA-256 hash of the token;
-  `POST /v1/families/{id}/rotate` replaces it, invalidating every old invite.
+- The invite code carries a **family invite token**; it only authorises
+  joining. On create/join the relay issues a **per-device token**, bound to the
+  device's address, which is used for every API call. Tokens are stored as
+  SHA-256 hashes.
+- `POST /v1/families/{id}/rotate` replaces the invite token (new joins need the
+  new code; connected devices keep working).
+- An admin device can remove another device: its token is deleted, the address
+  is marked revoked, and the invite token is rotated so it cannot re-join with
+  the old code. `unrevoke` restores it for a later join.
 - The server also exposes `/v1/challenge` and `/v1/session` (signed challenge),
   but the app does not use them: Veilid's `signWithKeyPair` output is not raw
   Ed25519 over the canonical string, so the server cannot verify it without the
@@ -75,8 +80,10 @@ Outer envelope (stored by the relay):
 - `ciphertext` decrypts (family key) to the relay wrapper:
   `{"type":"relay-message","from":…,"to":<recipient>,"payload":{…},"ts":…}`.
 - `payload` is the original signed VeilGrid message (`location`, `receipt`).
-  Receivers verify it exactly as on the P2P path: contact allowlist, ±5 min
-  freshness, replay nonce, signature over the canonical payload.
+  Receivers verify it exactly as on the P2P path: contact allowlist, freshness
+  (±5 min P2P, up to 24 h relayed), replay nonce, signature over the canonical
+  payload. A relayed fix older than the last accepted fix from that contact is
+  ignored.
 - A message addressed to another device is ignored (`to` check).
 - Accepted relayed nonces are kept in a persisted 7-day ledger so a captured
   envelope cannot be replayed after an app restart.

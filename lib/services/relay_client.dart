@@ -21,11 +21,13 @@ class RelayClient {
   static const _codePref = 'relay_code';
   static const _enabledPref = 'relay_enabled';
   static const _cursorPref = 'relay_cursor_id';
+  static const _deviceTokenPref = 'relay_device_token';
 
   String? _baseUrl;
   String? _familyId;
   String? _familyKey; // base64 32 bytes
-  String? _token;
+  String? _token; // family/invite token, used to join
+  String? _deviceToken; // per-device token, used for all API calls
   String? _cursor;
   int? _cursorId;
   bool _enabled = false;
@@ -93,6 +95,7 @@ class RelayClient {
     _familyId = null;
     _familyKey = null;
     _token = null;
+    _deviceToken = null;
     _cursor = null;
     _cursorId = null;
     _memberOk = false;
@@ -100,6 +103,7 @@ class RelayClient {
     await prefs.remove(_codePref);
     await prefs.remove(_enabledPref);
     await prefs.remove(_cursorPref);
+    await prefs.remove(_deviceTokenPref);
     final fid = _familyId;
     if (fid != null) await prefs.remove('${_cursorPref}_$fid');
   }
@@ -126,12 +130,14 @@ class RelayClient {
         '/v1/families', {'name': 'VeilGrid Family', 'address': address}, null);
     _familyId = res['id'] as String;
     _token = res['token'] as String;
+    _deviceToken = res['device_token'] as String?;
     _memberOk = true; // the creator is inserted as the family admin
     final rnd = Random.secure();
     _familyKey = base64Encode(List<int>.generate(32, (_) => rnd.nextInt(256)));
     final prefs = await SharedPreferences.getInstance();
     final code = encodeCode();
     await prefs.setString(_codePref, code);
+    await prefs.setString(_deviceTokenPref, _deviceToken ?? '');
     await prefs.setBool(_enabledPref, true);
     _enabled = true;
     _start();
@@ -163,11 +169,13 @@ class RelayClient {
     if (!configured || _token == null) {
       throw StateError('Invalid relay invite code');
     }
-    await _post('/v1/families/$_familyId/join',
+    final joined = await _post('/v1/families/$_familyId/join',
         {'address': await VeilidService.instance.myAddress()}, _token);
+    _deviceToken = joined['device_token'] as String?;
     _memberOk = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_codePref, encodeCode());
+    await prefs.setString(_deviceTokenPref, _deviceToken ?? '');
     await prefs.setBool(_enabledPref, true);
     _enabled = true;
     _start();
@@ -202,8 +210,14 @@ class RelayClient {
   Future<void> _ensureMember() async {
     if (_token == null || _familyId == null) return;
     try {
-      await _post('/v1/families/$_familyId/join',
+      final joined = await _post('/v1/families/$_familyId/join',
           {'address': await VeilidService.instance.myAddress()}, _token);
+      final device = joined['device_token'] as String?;
+      if (device != null && device.isNotEmpty) {
+        _deviceToken = device;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_deviceTokenPref, device);
+      }
       if (!_memberOk) {
         _memberOk = true;
         DiagnosticsLog.instance.log('RELAY', 'member registered');
@@ -214,9 +228,12 @@ class RelayClient {
     }
   }
 
+  String? get _authToken => _deviceToken ?? _token;
+
   Future<Map<String, dynamic>> _post(
       String path, Map<String, dynamic> body, String? token,
       {Duration timeout = const Duration(seconds: 20)}) async {
+    token ??= _authToken;
     final res = await http
         .post(Uri.parse('$_baseUrl$path'),
             headers: {
@@ -233,13 +250,66 @@ class RelayClient {
   }
 
   Future<Map<String, dynamic>> _get(String path) async {
+    final auth = _authToken;
     final res = await http.get(Uri.parse('$_baseUrl$path'), headers: {
-      if (_token != null) 'Authorization': 'Bearer $_token',
+      if (auth != null) 'Authorization': 'Bearer $auth',
     }).timeout(const Duration(seconds: 20));
     if (res.statusCode >= 400) {
       throw StateError('relay $path ${res.statusCode}: ${res.body}');
     }
     return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<bool> _reissueDevice() async {
+    if (_token == null) return false;
+    try {
+      await _ensureMember();
+      return _deviceToken != null;
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'device re-registration failed: $e');
+      return false;
+    }
+  }
+
+  bool _isAuthError(Object e) {
+    final text = e.toString();
+    return text.contains('401') || text.contains('403');
+  }
+
+  /// Devices in this family, with role and revocation state.
+  Future<List<Map<String, dynamic>>> members() async {
+    if (!configured || _familyId == null) return const [];
+    final res = await _get('/v1/families/$_familyId/members');
+    final list = res['members'];
+    if (list is! List) return const [];
+    return list.whereType<Map<String, dynamic>>().toList();
+  }
+
+  /// Revokes another device's token and returns the new invite code.
+  Future<String?> revoke(String address) async {
+    if (!configured || _familyId == null) return null;
+    final res = await _post(
+        '/v1/families/$_familyId/members/${Uri.encodeComponent(address)}/revoke',
+        const {},
+        _authToken);
+    final invite = res['invite_token'] as String?;
+    if (invite != null && invite.isNotEmpty) {
+      _token = invite;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_codePref, encodeCode());
+    }
+    DiagnosticsLog.instance.log('RELAY', 'device revoked');
+    return invite;
+  }
+
+  /// Allows a previously removed device to join again with a current invite.
+  Future<void> unrevoke(String address) async {
+    if (!configured || _familyId == null) return;
+    await _post(
+        '/v1/families/$_familyId/members/${Uri.encodeComponent(address)}/unrevoke',
+        const {},
+        _authToken);
+    DiagnosticsLog.instance.log('RELAY', 'device unrevoked');
   }
 
   Future<void> poll() async {
@@ -254,7 +324,16 @@ class RelayClient {
       } else if (_cursor != null) {
         q.write('&since=${Uri.encodeQueryComponent(_cursor!)}');
       }
-      final res = await _get(q.toString());
+      Map<String, dynamic> res;
+      try {
+        res = await _get(q.toString());
+      } catch (e) {
+        if (_isAuthError(e) && await _reissueDevice()) {
+          res = await _get(q.toString());
+        } else {
+          rethrow;
+        }
+      }
       final envs = (res['envelopes'] as List?) ?? const [];
       final me = await VeilidService.instance.myAddress();
       for (final raw in envs) {
@@ -323,14 +402,20 @@ class RelayClient {
       });
       final iv = encrypt.IV.fromSecureRandom(12);
       final ct = '${iv.base64}:${encryptTextAead(inner, _familyKey!, iv)}';
-      await _post('/v1/envelopes', {
-        'family': _familyId,
-        'from': from,
-        'ts': ts,
-        'nonce': nonce,
-        'ciphertext': ct,
-        'signature': '',
-      }, _token, timeout: const Duration(seconds: 10));
+      Future<void> post() => _post('/v1/envelopes', {
+            'family': _familyId,
+            'from': from,
+            'ts': ts,
+            'nonce': nonce,
+            'ciphertext': ct,
+            'signature': '',
+          }, _authToken, timeout: const Duration(seconds: 10));
+      try {
+        await post();
+      } catch (e) {
+        if (!_isAuthError(e) || !await _reissueDevice()) rethrow;
+        await post();
+      }
       return true;
     } catch (e) {
       DiagnosticsLog.instance.log('RELAY', 'publish failed: $e');

@@ -966,9 +966,19 @@ class VeilidService {
       return;
     }
     final now = DateTime.now();
-    if (now.toUtc().difference(ts.toUtc()).abs() > _maxClockSkew) {
+    final maxSkew = relayed ? _relayMaxAge : _maxClockSkew;
+    if (now.toUtc().difference(ts.toUtc()).abs() > maxSkew) {
       _reject('stale timestamp');
       return;
+    }
+    if (relayed) {
+      final prevForOrder = _contactLocations[from];
+      final prevSent = DateTime.tryParse(
+          prevForOrder?['sentTs'] as String? ?? '');
+      if (prevSent != null && ts.toUtc().isBefore(prevSent.toUtc())) {
+        _reject('older than the last accepted fix');
+        return;
+      }
     }
     // A repeated nonce means the same message was delivered twice or replayed.
     // Freshness above bounds how long a captured message stays usable, so a
@@ -1028,6 +1038,7 @@ class VeilidService {
       'sender': sender,
       'nonce': nonce,
       'ts': now,
+      'sentTs': tsRaw,
       if (battery != null) 'battery': battery,
       if (charging != null) 'charging': charging,
     };
@@ -1067,6 +1078,10 @@ class VeilidService {
   static const int _locationProtocolVersion = 2;
   static const String _locationSigningPrefix = 'grid-loc-v2';
   static const Duration _maxClockSkew = Duration(minutes: 5);
+  // Relayed messages can sit on the relay while the peer is offline. The
+  // persisted nonce ledger makes a much longer window safe, and a queued fix
+  // is still useful when the phone comes back.
+  static const Duration _relayMaxAge = Duration(hours: 24);
   static const Duration _minBetweenMessages = Duration(milliseconds: 500);
   static const Duration _keyLookupCooldown = Duration(seconds: 30);
 
@@ -1946,8 +1961,9 @@ class VeilidService {
         return;
       }
       final ts = DateTime.tryParse(tsRaw);
+      final maxSkew = relayed ? _relayMaxAge : _maxClockSkew;
       if (ts == null ||
-          DateTime.now().toUtc().difference(ts.toUtc()).abs() > _maxClockSkew) {
+          DateTime.now().toUtc().difference(ts.toUtc()).abs() > maxSkew) {
         DiagnosticsLog.instance.log('RECEIPT', 'rejected: stale timestamp');
         return;
       }

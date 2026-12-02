@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:grid_frontend/services/relay_client.dart';
+import 'package:grid_frontend/services/veilid_service.dart';
 import 'package:grid_frontend/services/diagnostics_log.dart';
 import 'package:grid_frontend/styles/grid_colors.dart';
 import 'package:grid_frontend/widgets/grid/grid_mono.dart';
@@ -32,8 +33,8 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Create a new invite code?'),
         content: const Text(
-            'The current code stops working. Every other device must enter '
-            'the new code to keep using the relay.'),
+            'The current code stops working for new devices. Devices that are '
+            'already connected keep working.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -52,6 +53,113 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
             content: Text('New invite code ready — share it with your devices')));
       }
     });
+  }
+
+  String _shortAddress(String address) {
+    final tail = address.split(':').last;
+    return tail.length <= 8 ? tail : '…${tail.substring(tail.length - 8)}';
+  }
+
+  Future<void> _showDevices(RelayClient relay) async {
+    List<Map<String, dynamic>> members;
+    try {
+      members = await relay.members();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not load devices: $e')));
+      }
+      return;
+    }
+    final me = await VeilidService.instance.myAddress();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Devices'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final m in members)
+                ListTile(
+                  dense: true,
+                  title: Text(_shortAddress(m['address'] as String? ?? '')),
+                  subtitle: Text(
+                      '${m['role'] ?? 'member'}${m['revoked'] == true ? ' · removed' : ''}'),
+                  trailing: m['address'] == me
+                      ? null
+                      : m['revoked'] == true
+                          ? TextButton(
+                              onPressed: () => _unrevokeDevice(
+                                  relay, m['address'] as String),
+                              child: const Text('Allow'),
+                            )
+                          : TextButton(
+                              onPressed: () => _revokeDevice(
+                                  relay, m['address'] as String),
+                              child: const Text('Remove'),
+                            ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _revokeDevice(RelayClient relay, String address) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove this device?'),
+        content: const Text(
+            'It loses relay access immediately. A new invite code is created '
+            'so it cannot simply re-join.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await relay.revoke(address);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Device removed — new invite code ready')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Remove failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _unrevokeDevice(RelayClient relay, String address) async {
+    try {
+      await relay.unrevoke(address);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Device allowed — it can join with the current code')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Allow failed: $e')));
+      }
+    }
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -152,9 +260,9 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
                 style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
             Text(
-              'This code contains the family key and the relay access token. '
-              'Anyone who has it can read the family\'s encrypted updates and '
-              'add a device. Keep it private.',
+              'This code contains the family key and the invite token. Anyone '
+              'who has it can read the family\'s encrypted updates and add a '
+              'device. Keep it private.',
               style: Theme.of(context)
                   .textTheme
                   .bodySmall
@@ -185,6 +293,11 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
               icon: const Icon(Icons.autorenew_rounded, size: 18),
               label: const Text('New invite code'),
               onPressed: _busy ? null : () => _rotateCode(relay),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.devices_other_rounded, size: 18),
+              label: const Text('Manage devices'),
+              onPressed: _busy ? null : () => _showDevices(relay),
             ),
             const SizedBox(height: 24),
             TextButton.icon(
