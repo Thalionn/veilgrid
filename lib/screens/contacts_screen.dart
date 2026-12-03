@@ -10,6 +10,7 @@ import 'package:grid_frontend/services/avatar_store.dart';
 import 'package:grid_frontend/services/contact_situation.dart';
 import 'package:grid_frontend/services/invite_link.dart';
 import 'package:grid_frontend/services/places_service.dart';
+import 'package:grid_frontend/services/relay_client.dart';
 import 'package:grid_frontend/services/veilid_service.dart';
 import 'package:grid_frontend/screens/veilid_scan_screen.dart';
 import 'package:grid_frontend/widgets/grid/grid_avatar.dart';
@@ -162,13 +163,23 @@ class _ContactsScreenState extends State<ContactsScreen> {
   Future<void> _shareInvite() async {
     final address = _address;
     if (address == null) return;
+    final relay = RelayClient.instance;
+    final relayCode = (relay.enabled && relay.configured)
+        ? relay.encodeCode()
+        : null;
     final link = buildInviteLink(
       address,
       twoWay: _twoWay,
       token: _inviteToken,
+      relayCode: relayCode,
     );
+    final text = relayCode == null
+        ? 'Add me on VeilGrid: $link'
+        : 'Add me on VeilGrid: $link\n\n'
+            'This link also joins our family relay (end-to-end encrypted). '
+            'Keep it private.';
     await SharePlus.instance.share(ShareParams(
-      text: 'Add me on VeilGrid: $link',
+      text: text,
       subject: 'VeilGrid invite',
     ));
   }

@@ -26,21 +26,26 @@
   <p id="subtitle">Paste this code into VeilGrid → Contacts → Add contact.</p>
   <code id="code">Loading…</code>
   <button id="copy">Copy code</button>
-  <p class="hint">VeilGrid has no account server. This code only lets the person who sent it share location with you.</p>
+  <p class="hint">VeilGrid has no account server. This code lets the person who sent it share location with you. If it includes the family relay, it also connects you to the encrypted relay so updates work in the background. Keep it private.</p>
 </main>
 <script>
 (function () {
   var p = new URLSearchParams(location.search);
-  var code = p.get('code') || '';
-  var two = p.get('two') === '1';
-  var token = p.get('t') || '';
+  var h = new URLSearchParams(location.hash.slice(1));
+  var code = p.get('code') || h.get('code') || '';
+  var two = p.get('two') === '1' || h.get('two') === '1';
+  var token = p.get('t') || h.get('t') || '';
+  var relay = p.get('r') || h.get('r') || '';
   var codeEl = document.getElementById('code');
   var copyEl = document.getElementById('copy');
   codeEl.textContent = code || 'This invite link is missing its code.';
-  if (two) {
+  if (two || relay) {
     document.getElementById('subtitle').textContent =
-      'Open VeilGrid to link both ways, or paste this code into Contacts → Add contact.';
-    var q = 'code=' + encodeURIComponent(code) + '&two=1' + (token ? '&t=' + encodeURIComponent(token) : '');
+      'Open VeilGrid to link, or paste this code into Contacts → Add contact.';
+    var q = 'code=' + encodeURIComponent(code) +
+      (two ? '&two=1' : '') +
+      (token ? '&t=' + encodeURIComponent(token) : '') +
+      (relay ? '&r=' + encodeURIComponent(relay) : '');
     codeEl.textContent = 'veilgrid://link?' + q;
   }
   copyEl.onclick = function () {

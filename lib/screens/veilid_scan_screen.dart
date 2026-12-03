@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_code_scanner_plus/qr_code_scanner_plus.dart';
 import 'package:grid_frontend/services/invite_link.dart';
 import 'package:grid_frontend/services/diagnostics_log.dart';
+import 'package:grid_frontend/services/relay_client.dart';
 import 'package:grid_frontend/services/veilid_service.dart';
 
 /// Adds a contact by scanning their QR (a Veilid private-route blob) or by
@@ -63,6 +64,15 @@ class _VeilidScanScreenState extends State<VeilidScanScreen> {
       await VeilidService.instance.addContact(invite.code);
       if (invite.twoWay && invite.token != null && invite.token!.isNotEmpty) {
         await VeilidService.instance.sendLinkBack(invite.code, invite.token!);
+      }
+      // A family invite carries the relay configuration so linking also joins
+      // the relay; without it background updates depend on P2P routes alone.
+      if (invite.relay != null && invite.relay!.isNotEmpty) {
+        try {
+          await RelayClient.instance.join(invite.relay!);
+        } catch (e) {
+          DiagnosticsLog.instance.log('RELAY', 'invite relay join failed: $e');
+        }
       }
       if (!mounted) return;
       setState(() => _status = 'Contact added ✓');
