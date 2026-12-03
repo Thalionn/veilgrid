@@ -69,6 +69,18 @@ class RelayClient {
     return base64UrlEncode(utf8.encode(raw)).replaceAll('=', '');
   }
 
+  /// Reads the relay URL and family id from an invite code without applying
+  /// it, so the UI can ask before switching families.
+  static Map<String, String?> preview(String code) {
+    final padded = code.trim().padRight((code.trim().length + 3) ~/ 4 * 4, '=');
+    final map = jsonDecode(utf8.decode(base64Url.decode(padded)))
+        as Map<String, dynamic>;
+    return {
+      'u': map['u'] as String?,
+      'f': map['f'] as String?,
+    };
+  }
+
   void _applyCode(String code) {
     try {
       final padded = code.padRight((code.length + 3) ~/ 4 * 4, '=');
@@ -166,22 +178,42 @@ class RelayClient {
 
   /// Join a family from an invite code (base URL is in the code).
   Future<void> join(String code) async {
+    final oldBase = _baseUrl;
+    final oldFamily = _familyId;
+    final oldKey = _familyKey;
+    final oldToken = _token;
+    final oldDevice = _deviceToken;
+    final oldMemberOk = _memberOk;
+    final oldEnabled = _enabled;
     _applyCode(code.trim());
-    if (!configured || _token == null) {
-      throw StateError('Invalid relay invite code');
+    try {
+      if (!configured || _token == null) {
+        throw StateError('Invalid relay invite code');
+      }
+      final joined = await _post('/v1/families/$_familyId/join',
+          {'address': await VeilidService.instance.myAddress()}, _token);
+      _deviceToken = joined['device_token'] as String?;
+      _memberOk = true;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_codePref, encodeCode());
+      await prefs.setString(_deviceTokenPref, _deviceToken ?? '');
+      await prefs.setBool(_enabledPref, true);
+      _enabled = true;
+      _start();
+      DiagnosticsLog.instance.log(
+          'RELAY', 'joined family ${_familyId!.substring(0, 8)}…');
+    } catch (e) {
+      // Never leave a half-applied invite pointing at a family we did not
+      // actually join.
+      _baseUrl = oldBase;
+      _familyId = oldFamily;
+      _familyKey = oldKey;
+      _token = oldToken;
+      _deviceToken = oldDevice;
+      _memberOk = oldMemberOk;
+      _enabled = oldEnabled;
+      rethrow;
     }
-    final joined = await _post('/v1/families/$_familyId/join',
-        {'address': await VeilidService.instance.myAddress()}, _token);
-    _deviceToken = joined['device_token'] as String?;
-    _memberOk = true;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_codePref, encodeCode());
-    await prefs.setString(_deviceTokenPref, _deviceToken ?? '');
-    await prefs.setBool(_enabledPref, true);
-    _enabled = true;
-    _start();
-    DiagnosticsLog.instance.log(
-        'RELAY', 'joined family ${_familyId!.substring(0, 8)}…');
   }
 
   void _start() {

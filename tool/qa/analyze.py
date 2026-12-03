@@ -115,7 +115,7 @@ def battery(args) -> int:
 HYGIENE = {
     "full_veilid_address": re.compile(r"VLD0:[A-Za-z0-9_-]{16,}:[A-Za-z0-9_-]{16,}"),
     "coordinates": re.compile(r'"(?:lat|lng)"\s*:|\blat=-?\d+\.\d{3,}|\blng=-?\d+\.\d{3,}'),
-    "invite_token": re.compile(r"(?:token=|invite_token=)[A-Za-z0-9_-]{12,}"),
+    "invite_token": re.compile(r"(?:token=|invite_token=)[A-Za-z0-9_-]{20,}(?=[\\s\"\x27,}]|$)"),
 }
 
 

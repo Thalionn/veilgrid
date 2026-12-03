@@ -1,23 +1,23 @@
 {
   "uid": 10342,
   "seconds": 420,
-  "total_mah": 0.196,
-  "mah_per_min": 0.028,
-  "mah_per_hour": 1.68,
+  "total_mah": 0.0119,
+  "mah_per_min": 0.0017,
+  "mah_per_hour": 0.102,
   "gnss_mah": null,
   "gnss_seconds": 0.0,
   "wifi_mah": 0.0,
   "wifi_seconds": 0.0,
-  "cpu_mah": 0.196,
+  "cpu_mah": 0.0119,
   "components": {
     "cpu": {
-      "mah": 0.196,
+      "mah": 0.0119,
       "seconds": null
     }
   },
   "checks": {
     "mah_per_min": {
-      "value": 0.028,
+      "value": 0.0017,
       "max": 0.12
     },
     "gnss_seconds": {

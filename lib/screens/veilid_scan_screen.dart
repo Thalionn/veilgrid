@@ -65,17 +65,51 @@ class _VeilidScanScreenState extends State<VeilidScanScreen> {
       if (invite.twoWay && invite.token != null && invite.token!.isNotEmpty) {
         await VeilidService.instance.sendLinkBack(invite.code, invite.token!);
       }
-      // A family invite carries the relay configuration so linking also joins
-      // the relay; without it background updates depend on P2P routes alone.
+      // A family invite can carry the relay configuration. Joining switches
+      // families, so ask first unless it is already ours.
+      var relayNote = '';
       if (invite.relay != null && invite.relay!.isNotEmpty) {
         try {
-          await RelayClient.instance.join(invite.relay!);
+          final preview = RelayClient.preview(invite.relay!);
+          final host = Uri.tryParse(preview['u'] ?? '')?.host ?? 'the relay';
+          final sameFamily = preview['f'] != null &&
+              preview['f'] == RelayClient.instance.familyId;
+          var join = true;
+          if (!sameFamily && mounted) {
+            join = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Join this family relay?'),
+                    content: Text(
+                        'This invite also connects you to a relay at $host so '
+                        'updates can arrive in the background. The sender of '
+                        'the invite will be able to receive your shared '
+                        'location through it. Only join if you trust them.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: const Text('Not now')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: const Text('Join')),
+                    ],
+                  ),
+                ) ??
+                false;
+          }
+          if (join) {
+            await RelayClient.instance.join(invite.relay!);
+            relayNote = 'relay connected';
+          }
         } catch (e) {
           DiagnosticsLog.instance.log('RELAY', 'invite relay join failed: $e');
+          relayNote = 'relay join failed';
         }
       }
       if (!mounted) return;
-      setState(() => _status = 'Contact added ✓');
+      setState(() => _status = relayNote.isEmpty
+          ? 'Contact added ✓'
+          : 'Contact added ✓ · $relayNote');
       await Future.delayed(const Duration(milliseconds: 900));
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {

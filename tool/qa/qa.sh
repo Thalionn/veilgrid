@@ -100,6 +100,11 @@ t_park() {
   while [ "$waited" -lt "$PARK_WAIT" ]; do
     sleep 15; waited=$((waited+15))
     if diag | grep -q 'DETACH parked'; then break; fi
+    # A notification can wake the screen; with no keyguard the activity
+    # resumes and never parks. Put it back to sleep.
+    if p shell dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then
+      p shell input keyevent 223 >/dev/null 2>&1
+    fi
   done
   # Give the per-minute diagnostics up to two ticks so the parked state line
   # lands even when the timer phase or a skipped doze tick delays it.
@@ -212,12 +217,16 @@ restore_stay() {
 
 suite() {
   meta
+  local prev_zen; prev_zen="$(p shell settings get global zen_mode | tr -d '\r')"
+  ZEN_PREV="${prev_zen:-0}"
+  p shell settings put global zen_mode 3 >/dev/null 2>&1
   t_restart
   t_park
   t_battery
   restore_stay
   t_foreground
   t_hygiene
+  p shell settings put global zen_mode "${ZEN_PREV:-0}" >/dev/null 2>&1
   p logcat -d > "$OUT/raw/final.log" 2>/dev/null
 }
 
