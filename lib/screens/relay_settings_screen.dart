@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'package:grid_frontend/services/relay_client.dart';
 import 'package:grid_frontend/services/veilid_service.dart';
+import 'package:unifiedpush/unifiedpush.dart';
 import 'package:grid_frontend/services/diagnostics_log.dart';
 import 'package:grid_frontend/styles/grid_colors.dart';
 import 'package:grid_frontend/widgets/grid/grid_mono.dart';
@@ -166,6 +167,44 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
     }
   }
 
+  Future<void> _setupPush(RelayClient relay) async {
+    try {
+      final distributors = await UnifiedPush.getDistributors();
+      if (distributors.isEmpty) {
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Install a push distributor'),
+            content: const Text(
+                'Instant push needs a UnifiedPush distributor. Install ntfy '
+                '(F-Droid or GitHub, not the Play build) and come back here.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('OK')),
+            ],
+          ),
+        );
+        return;
+      }
+      final ntfy = distributors.firstWhere(
+          (d) => d.toLowerCase().contains('ntfy') ||
+              d.toLowerCase().contains('heckel'),
+          orElse: () => distributors.first);
+      await UnifiedPush.saveDistributor(ntfy);
+      await UnifiedPush.registerApp('veilgrid');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Push distributor selected — registering…')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Push setup failed: $e')));
+      }
+    }
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
     try {
@@ -298,6 +337,16 @@ class _RelaySettingsScreenState extends State<RelaySettingsScreen> {
               label: const Text('New invite code'),
               onPressed: _busy ? null : () => _rotateCode(relay),
             ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.notifications_active_outlined, size: 18),
+              label: Text(relay.pushEndpoint == null
+                  ? 'Set up instant push'
+                  : 'Instant push active'),
+              onPressed: relay.pushEndpoint != null
+                  ? null
+                  : () => _setupPush(relay),
+            ),
+            const SizedBox(height: 8),
             OutlinedButton.icon(
               icon: const Icon(Icons.devices_other_rounded, size: 18),
               label: const Text('Manage devices'),

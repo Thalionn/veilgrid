@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:unifiedpush/unifiedpush.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'package:grid_frontend/styles/tokens.dart';
@@ -25,8 +27,15 @@ import 'package:grid_frontend/services/diagnostics_log.dart';
 import 'package:grid_frontend/services/map_preferences.dart';
 import 'package:grid_frontend/screens/home_screen.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final background = args.contains('--unifiedpush-bg');
+  if (background) {
+    // Plugin channels need explicit registration in a background isolate.
+    DartPluginRegistrant.ensureInitialized();
+  }
+  await _initUnifiedPush(background);
+  if (background) return;
   // Hydrate the persisted last fix before the first frame, so the map opens
   // on the user's location instead of a placeholder. This is only prefs and
   // listener setup (fast); hardware tracking starts after the UI is up.
@@ -55,6 +64,41 @@ Future<void> main() async {
     unawaited(PlaceAlertService.instance.start());
     unawaited(ActivityStore.instance.start());
   });
+}
+
+/// UnifiedPush: the distributor (ntfy) holds the wake connection, so a new
+/// envelope can reach us even when the app is dozing or was killed.
+Future<void> _initUnifiedPush(bool background) async {
+  try {
+    await UnifiedPush.initialize(
+      onNewEndpoint: (endpoint, instance) async {
+        await RelayClient.instance.load(start: false);
+        await RelayClient.instance.setPushEndpoint(endpoint.url);
+      },
+      onMessage: (message, instance) async {
+        if (background) {
+          await RelayClient.instance.load(start: false);
+          await RelayClient.instance.pollLight();
+        } else {
+          unawaited(RelayClient.instance.poll());
+        }
+      },
+      onRegistrationFailed: (reason, instance) {
+        DiagnosticsLog.instance.log('RELAY', 'push registration failed: $reason');
+      },
+      onUnregistered: (instance) {
+        DiagnosticsLog.instance.log('RELAY', 'push unregistered');
+      },
+      onTempUnavailable: (instance) {
+        DiagnosticsLog.instance.log('RELAY', 'push temporarily unavailable');
+      },
+    );
+    final ok = await UnifiedPush.tryUseCurrentOrDefaultDistributor();
+    DiagnosticsLog.instance.log('RELAY', 'push distributor available=$ok');
+    if (ok) await UnifiedPush.registerApp('veilgrid');
+  } catch (e) {
+    DiagnosticsLog.instance.log('RELAY', 'unifiedpush init failed: $e');
+  }
 }
 
 /// Best-effort location boot: start tracking so "Send location" has a real

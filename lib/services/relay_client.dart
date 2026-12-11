@@ -24,6 +24,8 @@ class RelayClient {
   static const _cursorPref = 'relay_cursor_id';
   static const _deviceTokenPref = 'relay_device_token';
   static const _pushTopicPref = 'relay_push_topic';
+  static const _pendingPref = 'relay_pending_payloads';
+  static const _pushEndpointPref = 'relay_push_endpoint';
 
   String? _baseUrl;
   String? _familyId;
@@ -38,6 +40,7 @@ class RelayClient {
   bool _parked = false;
   Timer? _timer;
   String? _pushTopic;
+  String? _pushEndpoint;
   bool _pushRegistered = false;
   WebSocketChannel? _ws;
   Timer? _wsRetry;
@@ -47,13 +50,14 @@ class RelayClient {
       _parked ? const Duration(minutes: 2) : const Duration(seconds: 45);
 
   bool get enabled => _enabled;
+  String? get pushEndpoint => _pushEndpoint;
   bool get configured =>
       _baseUrl != null && _familyId != null && _familyKey != null;
   bool get memberOk => _memberOk;
   String? get familyId => _familyId;
   String? get baseUrl => _baseUrl;
 
-  Future<void> load() async {
+  Future<void> load({bool start = true}) async {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_enabledPref) ?? false;
     _deviceToken = prefs.getString(_deviceTokenPref);
@@ -65,6 +69,7 @@ class RelayClient {
       await prefs.setString(_pushTopicPref, topic);
     }
     _pushTopic = topic;
+    _pushEndpoint = prefs.getString(_pushEndpointPref);
     final code = prefs.getString(_codePref);
     if (code != null && code.isNotEmpty) _applyCode(code);
     final fid = _familyId;
@@ -72,7 +77,7 @@ class RelayClient {
       _cursorId =
           prefs.getInt('${_cursorPref}_$fid') ?? prefs.getInt(_cursorPref);
     }
-    if (_enabled && configured) _start();
+    if (start && _enabled && configured) _start();
   }
 
   String encodeCode() {
@@ -241,9 +246,97 @@ class RelayClient {
     unawaited(_bootstrap());
   }
 
+  /// Stores the UnifiedPush endpoint (a full URL) with the relay.
+  Future<void> setPushEndpoint(String endpoint) async {
+    if (!_enabled || !configured || _deviceToken == null) return;
+    if (endpoint.isEmpty) return;
+    try {
+      await _post('/v1/push', {'endpoint': endpoint}, _authToken);
+      _pushRegistered = true;
+      _pushEndpoint = endpoint;
+      _stopPushListener();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_pushEndpointPref, endpoint);
+      DiagnosticsLog.instance.log('RELAY', 'push endpoint registered');
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'push endpoint failed: $e');
+    }
+  }
+
+  /// Fetches and stores envelopes without touching Veilid. Runs in the
+  /// UnifiedPush background isolate; the UI verifies them on next start.
+  Future<void> pollLight() async {
+    if (!configured || _token == null || _deviceToken == null) return;
+    DiagnosticsLog.instance.log('RELAY', 'push poll (background)');
+    try {
+      final q = StringBuffer('/v1/envelopes?family=$_familyId');
+      if (_cursorId != null) q.write('&since_id=$_cursorId');
+      final res = await _get(q.toString());
+      final envs = (res['envelopes'] as List?) ?? const [];
+      final prefs = await SharedPreferences.getInstance();
+      final pending = <Map<String, dynamic>>[];
+      final raw = prefs.getString(_pendingPref);
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          pending.addAll((jsonDecode(raw) as List).whereType<Map<String, dynamic>>());
+        } catch (_) {}
+      }
+      for (final e in envs) {
+        if (e is! Map<String, dynamic>) continue;
+        final ct = e['ciphertext'] as String?;
+        final id = e['id'];
+        if (ct != null) {
+          try {
+            final parts = ct.split(':');
+            if (parts.length == 2) {
+              final inner = decryptTextAead(parts[1], _familyKey!, parts[0]);
+              final map = jsonDecode(inner) as Map<String, dynamic>;
+              if (map['type'] == 'relay-message') {
+                final payload = map['payload'];
+                if (payload is Map<String, dynamic>) pending.add(payload);
+              }
+            }
+          } catch (_) {}
+        }
+        if (id is num) _cursorId = id.toInt();
+      }
+      while (pending.length > 50) {
+        pending.removeAt(0);
+      }
+      await prefs.setString(_pendingPref, jsonEncode(pending));
+      await _persistCursor();
+      if (pending.isNotEmpty) {
+        DiagnosticsLog.instance.log('RELAY', 'push fetched ${envs.length} env(s)');
+      }
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'light poll failed: $e');
+    }
+  }
+
+  /// Verifies and applies payloads fetched by the background isolate.
+  Future<void> processPending() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingPref);
+    if (raw == null || raw.isEmpty) return;
+    List<dynamic> list;
+    try {
+      list = jsonDecode(raw) as List;
+    } catch (_) {
+      await prefs.remove(_pendingPref);
+      return;
+    }
+    await prefs.remove(_pendingPref);
+    await VeilidService.instance.myAddress();
+    for (final p in list.whereType<Map<String, dynamic>>()) {
+      await VeilidService.instance.acceptRelayedPayload(p);
+    }
+  }
+
   Future<void> _registerPush() async {
     if (!_enabled || !configured || _deviceToken == null) return;
     if (_pushRegistered) return;
+    // UnifiedPush owns the endpoint; never overwrite it with the legacy topic.
+    if (_pushEndpoint != null) return;
     try {
       await _post('/v1/push', {'topic': _pushTopic}, _authToken);
       _pushRegistered = true;
@@ -257,6 +350,9 @@ class RelayClient {
   /// stays as a safety net.
   void _startPushListener() {
     if (!_enabled || !configured || _pushTopic == null) return;
+    // UnifiedPush (the distributor) owns the wake connection; a second socket
+    // would only duplicate wakeups and battery cost.
+    if (_pushEndpoint != null) return;
     _wsClosedByUs = false;
     final wsBase = _baseUrl!
         .replaceFirst('https://', 'wss://')
@@ -318,6 +414,7 @@ class RelayClient {
     // none (first run, migration) or after a 401 clears it.
     if (_deviceToken == null) await _ensureMember();
     await _registerPush();
+    await processPending();
     _startPushListener();
     await poll();
   }
