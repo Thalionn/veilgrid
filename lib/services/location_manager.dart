@@ -379,6 +379,9 @@ class LocationManager with ChangeNotifier {
       // The P2P app shares while running; a boot/headless restart would keep
       // the GPS hot without a UI to pause it.
       enableHeadless: false,
+      // The plugin's boot receiver only restarts the native location service,
+      // not the relay/Dart layer, so it would collect GPS with nothing
+      // uploading. Real boot recovery needs a headless/WorkManager path.
       startOnBoot: false,
     );
 

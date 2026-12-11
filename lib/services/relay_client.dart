@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:encrypt/encrypt.dart' as encrypt;
+import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,6 +23,7 @@ class RelayClient {
   static const _enabledPref = 'relay_enabled';
   static const _cursorPref = 'relay_cursor_id';
   static const _deviceTokenPref = 'relay_device_token';
+  static const _pushTopicPref = 'relay_push_topic';
 
   String? _baseUrl;
   String? _familyId;
@@ -35,6 +37,12 @@ class RelayClient {
   bool _memberOk = false;
   bool _parked = false;
   Timer? _timer;
+  String? _pushTopic;
+  bool _pushRegistered = false;
+  WebSocketChannel? _ws;
+  Timer? _wsRetry;
+  int _wsFailures = 0;
+  bool _wsClosedByUs = false;
   Duration get _pollEvery =>
       _parked ? const Duration(minutes: 2) : const Duration(seconds: 45);
 
@@ -49,6 +57,14 @@ class RelayClient {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_enabledPref) ?? false;
     _deviceToken = prefs.getString(_deviceTokenPref);
+    var topic = prefs.getString(_pushTopicPref);
+    if (topic == null || topic.isEmpty) {
+      topic = base64UrlEncode(
+              List<int>.generate(24, (_) => Random.secure().nextInt(256)))
+          .replaceAll('=', '');
+      await prefs.setString(_pushTopicPref, topic);
+    }
+    _pushTopic = topic;
     final code = prefs.getString(_codePref);
     if (code != null && code.isNotEmpty) _applyCode(code);
     final fid = _familyId;
@@ -104,6 +120,8 @@ class RelayClient {
     _enabled = false;
     _timer?.cancel();
     _timer = null;
+    _stopPushListener();
+    _pushRegistered = false;
     _baseUrl = null;
     _familyId = null;
     _familyKey = null;
@@ -131,6 +149,7 @@ class RelayClient {
     } else {
       _timer?.cancel();
       _timer = null;
+      _stopPushListener();
     }
     DiagnosticsLog.instance.log('RELAY', value ? 'enabled' : 'disabled');
   }
@@ -222,6 +241,70 @@ class RelayClient {
     unawaited(_bootstrap());
   }
 
+  Future<void> _registerPush() async {
+    if (!_enabled || !configured || _deviceToken == null) return;
+    if (_pushRegistered) return;
+    try {
+      await _post('/v1/push', {'topic': _pushTopic}, _authToken);
+      _pushRegistered = true;
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'push registration failed: $e');
+    }
+  }
+
+  /// One long-lived socket to the relay's ntfy: a new envelope pings every
+  /// device, and each ping triggers an immediate poll. The periodic poll
+  /// stays as a safety net.
+  void _startPushListener() {
+    if (!_enabled || !configured || _pushTopic == null) return;
+    _wsClosedByUs = false;
+    final wsBase = _baseUrl!
+        .replaceFirst('https://', 'wss://')
+        .replaceFirst('http://', 'ws://');
+    final uri = Uri.parse('$wsBase/ntfy/$_pushTopic/ws');
+    try {
+      final channel = WebSocketChannel.connect(uri);
+      _ws = channel;
+      // Connection failures surface on `ready`, not at connect().
+      unawaited(channel.ready.catchError((Object e) {
+        DiagnosticsLog.instance.log('RELAY', 'push socket failed: $e');
+        if (!_wsClosedByUs) _schedulePushRetry();
+      }));
+      channel.stream.listen(
+      (_) => unawaited(poll()),
+      onDone: () {
+        if (!_wsClosedByUs) _schedulePushRetry();
+      },
+        onError: (Object e) {
+          DiagnosticsLog.instance.log('RELAY', 'push socket error: $e');
+          if (!_wsClosedByUs) _schedulePushRetry();
+        },
+      );
+    } catch (e) {
+      DiagnosticsLog.instance.log('RELAY', 'push socket connect failed: $e');
+      _schedulePushRetry();
+    }
+  }
+
+  void _schedulePushRetry() {
+    _wsRetry?.cancel();
+    _wsFailures = min(_wsFailures + 1, 6);
+    _wsRetry = Timer(Duration(seconds: 5 * _wsFailures), () {
+      _wsRetry = null;
+      _startPushListener();
+    });
+  }
+
+  void _stopPushListener() {
+    _wsClosedByUs = true;
+    _wsRetry?.cancel();
+    _wsRetry = null;
+    try {
+      _ws?.sink.close();
+    } catch (_) {}
+    _ws = null;
+  }
+
   /// Slows polling while the node is parked: a parked phone has nothing to
   /// send, and a 45-second poll keeps the radio and CPU busy for little gain.
   void setParked(bool parked) {
@@ -234,6 +317,8 @@ class RelayClient {
     // A stored device token survives restarts; re-join only when there is
     // none (first run, migration) or after a 401 clears it.
     if (_deviceToken == null) await _ensureMember();
+    await _registerPush();
+    _startPushListener();
     await poll();
   }
 
@@ -250,8 +335,10 @@ class RelayClient {
       final device = joined['device_token'] as String?;
       if (device != null && device.isNotEmpty) {
         _deviceToken = device;
+        _pushRegistered = false;
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_deviceTokenPref, device);
+        unawaited(_registerPush());
       }
       if (!_memberOk) {
         _memberOk = true;
@@ -370,6 +457,10 @@ class RelayClient {
         }
       }
       final envs = (res['envelopes'] as List?) ?? const [];
+      if (envs.isNotEmpty) {
+        DiagnosticsLog.instance.log(
+            'RELAY', 'poll ${envs.length} env(s) since=${_cursorId ?? '-'}');
+      }
       final me = await VeilidService.instance.myAddress();
       for (final raw in envs) {
         if (raw is! Map<String, dynamic>) continue;

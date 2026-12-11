@@ -1,11 +1,12 @@
 name: grid_frontend
 description: "VeilGrid: private, serverless location sharing over Veilid"
 publish_to: 'none'
-version: 2.3.28+2031
+version: 2.4.0+2032
 environment:
   sdk: '>=3.3.3 <4.0.0'
 
 dependencies:
+  web_socket_channel: ^3.0.1
   flutter:
     sdk: flutter
   maplibre_gl: ^0.26.0
